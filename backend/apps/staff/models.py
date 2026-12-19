@@ -42,3 +42,18 @@ class StaffBootstrapSource(models.Model):
 
     def __str__(self):
         return self.source
+
+
+class PasswordResetOTP(models.Model):
+    email = models.EmailField(max_length=254, db_index=True)
+    otp_code = models.CharField(max_length=6)
+    is_verified = models.BooleanField(default=False)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'django_password_reset_otps'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.email} ({self.otp_code})'

@@ -12,6 +12,15 @@ export const authApi = {
   },
   getCurrentUser: async () => {
     return apiClient.get('/auth/user/');
+  },
+  sendPasswordResetOtp: async (email) => {
+    return apiClient.post('/auth/forgot-password/send-otp/', { email });
+  },
+  verifyPasswordResetOtp: async (email, otp) => {
+    return apiClient.post('/auth/forgot-password/verify-otp/', { email, otp });
+  },
+  resetPasswordWithOtp: async (email, otp, newPassword) => {
+    return apiClient.post('/auth/forgot-password/reset-password/', { email, otp, newPassword });
   }
 };
 

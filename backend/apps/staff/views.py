@@ -1,3 +1,10 @@
+from datetime import timedelta
+import random
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.mail import send_mail
+from django.core.validators import validate_email
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -5,7 +12,7 @@ from rest_framework import serializers, status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from .models import StaffBootstrapSource, StaffMember
+from .models import PasswordResetOTP, StaffBootstrapSource, StaffMember
 from .serializers import StaffMemberSerializer
 
 
@@ -121,3 +128,100 @@ def bootstrap_staff(request):
         {'staff': StaffMemberSerializer(staff, many=True).data},
         status=status.HTTP_200_OK,
     )
+
+
+@api_view(['POST'])
+def forgot_password_send_otp(request):
+    email = str((request.data or {}).get('email') or '').strip().lower()
+    if not email:
+        return Response({'error': 'Email address is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        validate_email(email)
+    except ValidationError:
+        return Response({'error': 'Please enter a valid email address.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    otp_code = f'{random.SystemRandom().randint(100000, 999999)}'
+    expires_at = timezone.now() + timedelta(minutes=10)
+
+    PasswordResetOTP.objects.filter(email=email).delete()
+    PasswordResetOTP.objects.create(email=email, otp_code=otp_code, expires_at=expires_at)
+
+    smtp_configured = bool(getattr(settings, 'EMAIL_HOST_USER', '') and getattr(settings, 'EMAIL_HOST_PASSWORD', ''))
+    email_sent = False
+    if smtp_configured:
+        try:
+            send_mail(
+                subject='Lunar Dining - Password Reset OTP',
+                message=(
+                    f'Your 6-digit password reset OTP is: {otp_code}\n\n'
+                    'This code is valid for 10 minutes. If you did not request this, please ignore this email.'
+                ),
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[email],
+                fail_silently=False,
+            )
+            email_sent = True
+        except Exception:
+            email_sent = False
+
+    payload = {
+        'ok': True,
+        'emailSent': email_sent,
+        'message': (
+            f'A 6-digit OTP has been sent to {email}.'
+            if email_sent
+            else f'OTP generated for {email}.'
+        ),
+    }
+    if not email_sent:
+        payload['demoOtp'] = otp_code
+
+    return Response(payload, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def forgot_password_verify_otp(request):
+    data = request.data or {}
+    email = str(data.get('email') or '').strip().lower()
+    otp = str(data.get('otp') or '').strip()
+
+    if not email or not otp:
+        return Response({'error': 'Email and 6-digit OTP are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    record = PasswordResetOTP.objects.filter(email=email, otp_code=otp).order_by('-created_at').first()
+    if not record:
+        return Response({'error': 'Invalid OTP code. Please check and try again.'}, status=status.HTTP_400_BAD_REQUEST)
+    if record.expires_at < timezone.now():
+        return Response({'error': 'OTP has expired. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    record.is_verified = True
+    record.save(update_fields=['is_verified'])
+    return Response({'ok': True, 'message': 'OTP verified. You can now set a new password.'}, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def forgot_password_reset_password(request):
+    data = request.data or {}
+    email = str(data.get('email') or '').strip().lower()
+    otp = str(data.get('otp') or '').strip()
+    new_password = str(data.get('newPassword') or '')
+
+    if not email or not otp or not new_password:
+        return Response({'error': 'Email, OTP, and new password are required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if len(new_password) < 6:
+        return Response({'error': 'Password must be at least 6 characters.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    record = PasswordResetOTP.objects.filter(email=email, otp_code=otp).order_by('-created_at').first()
+    if not record:
+        return Response({'error': 'Invalid OTP code. Please check and try again.'}, status=status.HTTP_400_BAD_REQUEST)
+    if record.expires_at < timezone.now():
+        return Response({'error': 'OTP has expired. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    UserModel = get_user_model()
+    user = UserModel.objects.filter(email__iexact=email).first()
+    if user:
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+
+    PasswordResetOTP.objects.filter(email=email).delete()
+    return Response({'ok': True, 'message': 'Password changed successfully. Please log in with your new password.'}, status=status.HTTP_200_OK)
