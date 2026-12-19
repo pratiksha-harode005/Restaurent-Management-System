@@ -475,17 +475,17 @@ export const INITIAL_MENU_ITEMS = [
 // Physical Restaurant Tables (Status: Available -> Reserved -> Occupied -> Cleaning -> Available)
 export const INITIAL_TABLES = [
   { id: "T-01", number: 1, capacity: 2, section: "Floor A (Window)", status: "Available", activeSessionId: null, waiter: "Julian Vance", qrCode: "QR-TABLE-01" },
-  { id: "T-02", number: 2, capacity: 4, section: "Floor A (Window)", status: "Occupied", activeSessionId: "000001", waiter: "Julian Vance", qrCode: "QR-TABLE-02" },
+  { id: "T-02", number: 2, capacity: 2, section: "Floor A (Window)", status: "Occupied", activeSessionId: "000001", waiter: "Julian Vance", qrCode: "QR-TABLE-02" },
   { id: "T-03", number: 3, capacity: 2, section: "Floor A (Interior)", status: "Available", activeSessionId: null, waiter: "Julian Vance", qrCode: "QR-TABLE-03" },
   { id: "T-04", number: 4, capacity: 4, section: "Floor A (Booth)", status: "Occupied", activeSessionId: "000002", waiter: "Julian Vance", qrCode: "QR-TABLE-04" },
-  { id: "T-05", number: 5, capacity: 6, section: "Floor B (Terrace)", status: "Reserved", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-05" },
-  { id: "T-06", number: 6, capacity: 2, section: "Floor B (Terrace)", status: "Cleaning", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-06" },
-  { id: "T-07", number: 7, capacity: 4, section: "Floor B (Terrace)", status: "Occupied", activeSessionId: "000003", waiter: "Lucas Vance", qrCode: "QR-TABLE-07" },
-  { id: "T-08", number: 8, capacity: 6, section: "Private Dining Suite", status: "Available", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-08" },
-  { id: "T-09", number: 9, capacity: 2, section: "Lounge Bar", status: "Available", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-09" },
-  { id: "T-10", number: 10, capacity: 4, section: "Lounge Bar", status: "Available", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-10" },
-  { id: "T-11", number: 11, capacity: 6, section: "Sommelier Cellar", status: "Reserved", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-11" },
-  { id: "T-12", number: 12, capacity: 8, section: "Presidential Vault", status: "Available", activeSessionId: null, waiter: "Julian Vance", qrCode: "QR-TABLE-12" },
+  { id: "T-05", number: 5, capacity: 4, section: "Floor B (Terrace)", status: "Reserved", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-05" },
+  { id: "T-06", number: 6, capacity: 4, section: "Floor B (Terrace)", status: "Cleaning", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-06" },
+  { id: "T-07", number: 7, capacity: 6, section: "Floor B (Terrace)", status: "Occupied", activeSessionId: "000003", waiter: "Lucas Vance", qrCode: "QR-TABLE-07" },
+  { id: "T-08", number: 8, capacity: 4, section: "Private Dining Suite", status: "Available", activeSessionId: null, waiter: "Lucas Vance", qrCode: "QR-TABLE-08" },
+  { id: "T-09", number: 9, capacity: 6, section: "Lounge Bar", status: "Available", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-09" },
+  { id: "T-10", number: 10, capacity: 6, section: "Lounge Bar", status: "Available", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-10" },
+  { id: "T-11", number: 11, capacity: 2, section: "Outdoor Sky Terrace", status: "Reserved", activeSessionId: null, waiter: "Amelia Thorne", qrCode: "QR-TABLE-11" },
+  { id: "T-12", number: 12, capacity: 2, section: "Outdoor Sky Terrace", status: "Available", activeSessionId: null, waiter: "Julian Vance", qrCode: "QR-TABLE-12" },
 ];
 
 // Active & Historical Dining Sessions (Daily 6-Digit Counter: 000001, 000002...)

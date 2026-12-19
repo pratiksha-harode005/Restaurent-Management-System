@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import MenuCategoryDropdownList, {
-  getMenuCategoryOption
+  getMenuCategoryOption,
+  MENU_CATEGORY_OPTIONS
 } from '../../../components/common/MenuCategoryOptions';
 import { 
   Search, 
@@ -11,6 +12,7 @@ import {
   XCircle, 
   Plus, 
   Pencil, 
+  Trash2,
   UtensilsCrossed, 
   Soup, 
   LayoutGrid, 
@@ -104,7 +106,10 @@ export const FoodItemsAdmin = () => {
   // -----------------------------------------------------------
   // 8 FOOD ITEMS DATA MATCHING IMAGE 1 EXACTLY
   // -----------------------------------------------------------
-  const [foodList, setFoodList] = useState([
+  const ADMIN_FOOD_ITEMS_KEY = 'lunar_admin_food_items_v1';
+  const ADMIN_CATEGORIES_KEY = 'lunar_admin_categories_v1';
+
+  const INITIAL_FOOD_LIST = [
     {
       id: 'FOOD-001',
       name: 'Truffle Risotto',
@@ -265,20 +270,84 @@ export const FoodItemsAdmin = () => {
       station: 'Pizza Station',
       availability: 'Available'
     }
-  ]);
+  ];
+
+  const [foodList, setFoodList] = useState(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_FOOD_ITEMS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_FOOD_LIST;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ADMIN_FOOD_ITEMS_KEY, JSON.stringify(foodList));
+      window.dispatchEvent(new Event('lunar-food-items-updated'));
+    } catch {
+      // ignore storage errors
+    }
+  }, [foodList]);
+
+  const readAdminCategories = () => {
+    try {
+      const saved = localStorage.getItem(ADMIN_CATEGORIES_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.filter((c) => c && c.name && c.status !== 'Inactive');
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  };
+
+  const [syncedCategories, setSyncedCategories] = useState(() => readAdminCategories());
+
+  useEffect(() => {
+    const syncCats = () => setSyncedCategories(readAdminCategories());
+    const onStorage = (e) => {
+      if (!e.key || e.key === ADMIN_CATEGORIES_KEY) syncCats();
+    };
+    window.addEventListener('lunar-categories-updated', syncCats);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-categories-updated', syncCats);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const dynamicModalCategories = useMemo(() => {
+    const base = syncedCategories.length > 0
+      ? syncedCategories.map((c) => c.name)
+      : MODAL_CATEGORY_OPTIONS;
+    return Array.from(new Set([...base, ...MODAL_CATEGORY_OPTIONS]));
+  }, [syncedCategories]);
+
+  const dynamicFilterDropdownOptions = useMemo(() => {
+    const allOpt = MENU_CATEGORY_OPTIONS[0];
+    const items = dynamicModalCategories.map((name) => {
+      const matched = getMenuCategoryOption(name);
+      return matched || { id: name, label: name, icon: Soup };
+    });
+    return [allOpt, ...items];
+  }, [dynamicModalCategories]);
 
   // -----------------------------------------------------------
-  // 4 TOP METRIC CARDS MATCHING IMAGE 1 EXACTLY
-  // Total Food Items: 186
-  // Available Items: 168
-  // Unavailable Items: 18
-  // Categories: 12
+  // 4 TOP METRIC CARDS (Real-time from foodList)
   // -----------------------------------------------------------
-  const metricCards = [
+  const metricCards = useMemo(() => [
     {
       key: 'All',
       label: 'Total Food Items',
-      count: '186',
+      count: foodList.length,
       icon: Soup,
       bg: 'bg-[#FDF2F4]',
       text: 'text-[#5B1123]',
@@ -287,7 +356,7 @@ export const FoodItemsAdmin = () => {
     {
       key: 'Available',
       label: 'Available Items',
-      count: '168',
+      count: foodList.filter((i) => i.availability === 'Available').length,
       icon: CheckCircle2,
       bg: 'bg-[#DCFCE7]',
       text: 'text-[#16A34A]',
@@ -296,7 +365,7 @@ export const FoodItemsAdmin = () => {
     {
       key: 'Unavailable',
       label: 'Unavailable Items',
-      count: '18',
+      count: foodList.filter((i) => i.availability === 'Unavailable').length,
       icon: XCircle,
       bg: 'bg-[#FEE2E2]',
       text: 'text-[#DC2626]',
@@ -305,13 +374,13 @@ export const FoodItemsAdmin = () => {
     {
       key: 'Categories',
       label: 'Categories',
-      count: '12',
+      count: new Set(foodList.map((i) => i.category).filter(Boolean)).size,
       icon: LayoutGrid,
       bg: 'bg-[#FEF3C7]',
       text: 'text-[#D97706]',
       border: 'border-[#FDE68A]'
     }
-  ];
+  ], [foodList]);
 
   // -----------------------------------------------------------
   // FILTERING LOGIC
@@ -409,11 +478,14 @@ export const FoodItemsAdmin = () => {
       setFoodList(prev => prev.map(item => item.id === editingItem.id ? {
         ...item,
         ...itemForm,
-        price: Number(itemForm.price)
+        price: Number(itemForm.price),
+        previousNames: item.name && item.name !== itemForm.name
+          ? Array.from(new Set([...(item.previousNames || []), item.name]))
+          : (item.previousNames || [])
       } : item));
     } else {
       const newItem = {
-        id: `FOOD-00${foodList.length + 1}`,
+        id: `FOOD-${String(foodList.length + 1).padStart(3, '0')}`,
         ...itemForm,
         price: Number(itemForm.price)
       };
@@ -421,6 +493,23 @@ export const FoodItemsAdmin = () => {
     }
     setModalCategoryOpen(false);
     setModalOpen(false);
+  };
+
+  const handleDeleteItem = (item) => {
+    if (!item) return;
+    try {
+      const deletedKey = 'lunar_admin_deleted_food_names_v1';
+      const existing = JSON.parse(localStorage.getItem(deletedKey) || '[]');
+      const nextDeleted = new Set(Array.isArray(existing) ? existing : []);
+      if (item.name) nextDeleted.add(String(item.name).trim().toLowerCase());
+      (item.previousNames || []).forEach((n) => {
+        if (n) nextDeleted.add(String(n).trim().toLowerCase());
+      });
+      localStorage.setItem(deletedKey, JSON.stringify(Array.from(nextDeleted)));
+    } catch {
+      // ignore storage errors
+    }
+    setFoodList(prev => prev.filter(f => f.id !== item.id));
   };
 
   const toggleAvailability = (itemId) => {
@@ -575,6 +664,7 @@ export const FoodItemsAdmin = () => {
                     allLabel="All"
                     onSelect={(cat) => { setCategoryFilter(cat); setOpenDropdown(null); }}
                     alignClass="left-0"
+                    options={dynamicFilterDropdownOptions}
                   />
                 )}
               </div>
@@ -699,7 +789,7 @@ export const FoodItemsAdmin = () => {
           ========================================================
         */}
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse table-fixed min-w-[880px]">
+          <table className="w-full text-left border-collapse table-fixed min-w-[960px]">
             
             {/* Table Header Row: Soft Pink Background (#FDF2F4) & Burgundy Text with Sort Arrows */}
             <thead>
@@ -761,13 +851,16 @@ export const FoodItemsAdmin = () => {
                     className="hover:bg-[#FAF4F0]/60 transition-colors"
                   >
                     {/* Food Name */}
-                    <td className="py-3.5 px-6 font-semibold text-[#33151C] whitespace-nowrap">
+                    <td className="py-3.5 px-6 font-semibold text-[#33151C] truncate" title={item.name}>
                       {item.name}
                     </td>
 
                     {/* Category Pill */}
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="inline-block px-2.5 py-0.5 rounded-md bg-[#FDF2F4] text-[#5B1123] font-semibold text-xs border border-[#F5D8DE]">
+                    <td className="py-3.5 px-4 whitespace-nowrap overflow-hidden">
+                      <span
+                        title={item.category}
+                        className="inline-block max-w-full truncate align-middle px-2.5 py-0.5 rounded-md bg-[#FDF2F4] text-[#5B1123] font-semibold text-xs border border-[#F5D8DE]"
+                      >
                         {item.category}
                       </span>
                     </td>
@@ -827,9 +920,9 @@ export const FoodItemsAdmin = () => {
                       )}
                     </td>
 
-                    {/* Actions: [ ✏ Edit ] Pill Button */}
+                    {/* Actions: [ ✏ Edit ] + [ 🗑 ] */}
                     <td className="py-3.5 px-6 text-center whitespace-nowrap">
-                      <div className="flex items-center justify-center">
+                      <div className="flex items-center justify-center gap-2">
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(item)}
@@ -837,6 +930,15 @@ export const FoodItemsAdmin = () => {
                         >
                           <Pencil size={12} className="text-[#6C5A59]" />
                           <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteItem(item)}
+                          aria-label={`Delete ${item.name}`}
+                          title={`Delete ${item.name}`}
+                          className="inline-flex items-center justify-center w-7 h-7 rounded-full border border-[#FECACA] bg-white text-[#DC2626] hover:bg-[#FEE2E2] transition-colors cursor-pointer shadow-2xs"
+                        >
+                          <Trash2 size={13} />
                         </button>
                       </div>
                     </td>
@@ -861,12 +963,7 @@ export const FoodItemsAdmin = () => {
           - < 1 2 3 4 5 ... 31 >
           ========================================================
         */}
-        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-between gap-4 text-xs select-none">
-          
-          <div className="text-[#6C5A59] font-medium">
-            Showing 1 - 8 of 246 food items
-          </div>
-
+        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-end gap-4 text-xs select-none">
           <div className="flex items-center gap-1.5">
             {/* Prev button */}
             <button
@@ -1037,7 +1134,7 @@ export const FoodItemsAdmin = () => {
                   </button>
                   {modalCategoryOpen && (
                     <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-[#EFE6DE] rounded-xl shadow-xl z-30 py-1 max-h-44 overflow-y-auto text-xs text-[#33151C] animate-in fade-in duration-100">
-                      {MODAL_CATEGORY_OPTIONS.map((cat) => (
+                      {dynamicModalCategories.map((cat) => (
                         <button
                           key={cat}
                           type="button"

@@ -11,6 +11,9 @@ import {
   Check, 
   Plus, 
   Pencil,
+  Trash2,
+  Upload,
+  Image as ImageIcon,
   Layers, 
   CheckCircle2, 
   XCircle, 
@@ -30,6 +33,8 @@ import {
   BadgePercent,
   UtensilsCrossed
 } from 'lucide-react';
+
+const CATEGORIES_PER_PAGE = 8;
 
 // Custom icons matching Image 1 precisely
 const MeatMainCourseIcon = ({ size = 15, className = "" }) => (
@@ -77,13 +82,17 @@ export const CategoriesAdmin = () => {
     subcategoriesCount: 3,
     displayOrder: 1,
     status: 'Active',
-    categoryType: 'Main Course'
+    categoryType: 'Main Course',
+    image: ''
   });
 
   // -----------------------------------------------------------
   // CATEGORIES DATA COVERING ALL MENU CATEGORIES
   // -----------------------------------------------------------
-  const [categoriesList, setCategoriesList] = useState([
+  const ADMIN_CATEGORIES_KEY = 'lunar_admin_categories_v1';
+  const ADMIN_FOOD_ITEMS_KEY = 'lunar_admin_food_items_v1';
+
+  const INITIAL_CATEGORIES = [
     {
       id: 'CAT-001',
       name: 'Main Course',
@@ -194,19 +203,157 @@ export const CategoriesAdmin = () => {
       createdDate: 'Oct 19, 2026',
       type: 'Promo'
     }
-  ]);
+  ];
+
+  const readAdminFoodItems = () => {
+    try {
+      const saved = localStorage.getItem(ADMIN_FOOD_ITEMS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  };
+
+  const [foodItemsSnapshot, setFoodItemsSnapshot] = useState(() => readAdminFoodItems());
+
+  useEffect(() => {
+    const syncFoodItems = () => setFoodItemsSnapshot(readAdminFoodItems());
+    const onStorage = (e) => {
+      if (!e.key || e.key === ADMIN_FOOD_ITEMS_KEY) syncFoodItems();
+    };
+    window.addEventListener('lunar-food-items-updated', syncFoodItems);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-food-items-updated', syncFoodItems);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const resolveCategoryIcon = (cat) => {
+    if (typeof cat?.icon === 'function' || (cat?.icon && typeof cat.icon === 'object' && cat.icon.$$typeof)) {
+      return cat.icon;
+    }
+    const fallbackDef = INITIAL_CATEGORIES.find((def) => def.id === cat?.id || def.name === cat?.name);
+    if (fallbackDef?.icon) return fallbackDef.icon;
+    return getMenuCategoryOption(cat?.type || cat?.name)?.icon || UtensilsCrossed;
+  };
+
+  const [categoriesList, setCategoriesList] = useState(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_CATEGORIES_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((cat) => ({
+            ...cat,
+            icon: resolveCategoryIcon(cat)
+          }));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_CATEGORIES;
+  });
+
+  const getNextCategoryId = (categories) => {
+    const existingIds = new Set(categories.map((category) => String(category.id)));
+    const highestId = categories.reduce((highest, category) => {
+      const match = String(category.id || '').match(/^CAT-(\d+)$/);
+      return match ? Math.max(highest, Number(match[1])) : highest;
+    }, 0);
+
+    let nextNumber = highestId + 1;
+    let nextId = `CAT-${String(nextNumber).padStart(3, '0')}`;
+    while (existingIds.has(nextId)) {
+      nextNumber += 1;
+      nextId = `CAT-${String(nextNumber).padStart(3, '0')}`;
+    }
+    return nextId;
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ADMIN_CATEGORIES_KEY, JSON.stringify(categoriesList));
+      window.dispatchEvent(new Event('lunar-categories-updated'));
+    } catch {
+      // ignore storage errors
+    }
+  }, [categoriesList]);
+
+  const syncedCategoriesList = useMemo(() => {
+    if (!Array.isArray(foodItemsSnapshot) || foodItemsSnapshot.length === 0) {
+      return categoriesList;
+    }
+    const countsByCat = new Map();
+    const rawNamesByCat = new Map();
+    foodItemsSnapshot.forEach((food) => {
+      const catName = String(food.category || '').trim();
+      if (!catName) return;
+      const key = catName.toLowerCase();
+      countsByCat.set(key, (countsByCat.get(key) || 0) + 1);
+      if (!rawNamesByCat.has(key)) rawNamesByCat.set(key, catName);
+    });
+
+    const updated = categoriesList.map((cat) => {
+      const key = String(cat.name || '').trim().toLowerCase();
+      return countsByCat.has(key)
+        ? { ...cat, foodItems: countsByCat.get(key) }
+        : { ...cat, foodItems: 0 };
+    });
+
+    const existingKeys = new Set(updated.map((c) => String(c.name || '').trim().toLowerCase()));
+    rawNamesByCat.forEach((rawName, key) => {
+      if (!existingKeys.has(key)) {
+        updated.push({
+          id: getNextCategoryId(updated),
+          name: rawName,
+          type: 'Food',
+          subcategories: 1,
+          foodItems: countsByCat.get(key) || 0,
+          displayOrder: updated.length + 1,
+          status: 'Active',
+          createdDate: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+        });
+      }
+    });
+    return updated;
+  }, [categoriesList, foodItemsSnapshot]);
+
+  const categoryTypeOptions = useMemo(() => {
+    const options = [...MENU_CATEGORY_OPTIONS];
+    const existingNames = new Set(
+      options.map((option) => String(option.id).trim().toLowerCase())
+    );
+
+    syncedCategoriesList.forEach((category) => {
+      const name = String(category.name || '').trim();
+      const key = name.toLowerCase();
+      if (!name || existingNames.has(key)) return;
+
+      const categoryOption = getMenuCategoryOption(category.type || name);
+      options.push({
+        id: name,
+        label: name,
+        icon: categoryOption?.icon || UtensilsCrossed
+      });
+      existingNames.add(key);
+    });
+
+    return options;
+  }, [syncedCategoriesList]);
 
   // -----------------------------------------------------------
-  // 4 TOP METRIC CARDS MATCHING IMAGE 1 EXACTLY
-  // Total Categories: 12
-  // Active Categories: 10
-  // Inactive Categories: 2
-  // Total Subcategories: 28
+  // 4 TOP METRIC CARDS (Real-time from syncedCategoriesList)
   // -----------------------------------------------------------
-  const metricCards = [
+  const metricCards = useMemo(() => [
     {
       label: 'Total Categories',
-      count: '12',
+      count: syncedCategoriesList.length,
       icon: Layers,
       bg: 'bg-[#FDF2F4]',
       text: 'text-[#8B1E3F]',
@@ -214,7 +361,7 @@ export const CategoriesAdmin = () => {
     },
     {
       label: 'Active Categories',
-      count: '10',
+      count: syncedCategoriesList.filter((c) => c.status === 'Active').length,
       icon: CheckCircle2,
       bg: 'bg-[#E6F8EF]',
       text: 'text-[#16A34A]',
@@ -222,7 +369,7 @@ export const CategoriesAdmin = () => {
     },
     {
       label: 'Inactive Categories',
-      count: '2',
+      count: syncedCategoriesList.filter((c) => c.status !== 'Active').length,
       icon: XCircle,
       bg: 'bg-[#FEE2E2]',
       text: 'text-[#DC2626]',
@@ -230,19 +377,19 @@ export const CategoriesAdmin = () => {
     },
     {
       label: 'Total Subcategories',
-      count: '28',
+      count: syncedCategoriesList.reduce((sum, c) => sum + (Number(c.subcategories) || 0), 0),
       icon: LayoutGrid,
       bg: 'bg-[#FEF3C7]',
       text: 'text-[#D97706]',
       border: 'border-[#FDE68A]'
     }
-  ];
+  ], [syncedCategoriesList]);
 
   // -----------------------------------------------------------
   // FILTERING LOGIC
   // -----------------------------------------------------------
   const filteredCategories = useMemo(() => {
-    return categoriesList.filter(item => {
+    return syncedCategoriesList.filter(item => {
       // 1. Status dropdown
       if (statusFilter !== 'All' && item.status !== statusFilter) return false;
 
@@ -258,7 +405,34 @@ export const CategoriesAdmin = () => {
 
       return true;
     });
-  }, [categoriesList, statusFilter, typeFilter, searchTerm]);
+  }, [syncedCategoriesList, statusFilter, typeFilter, searchTerm]);
+
+  const totalPages = Math.ceil(filteredCategories.length / CATEGORIES_PER_PAGE);
+  const safeCurrentPage = totalPages === 0 ? 1 : Math.min(currentPage, totalPages);
+  const pageStartIndex = (safeCurrentPage - 1) * CATEGORIES_PER_PAGE;
+  const paginatedCategories = filteredCategories.slice(
+    pageStartIndex,
+    pageStartIndex + CATEGORIES_PER_PAGE
+  );
+  const visiblePageNumbers = useMemo(() => {
+    if (totalPages <= 5) {
+      return Array.from({ length: totalPages }, (_, index) => index + 1);
+    }
+
+    const pages = [1];
+    const firstVisiblePage = Math.max(2, safeCurrentPage - 1);
+    const lastVisiblePage = Math.min(totalPages - 1, safeCurrentPage + 1);
+
+    if (firstVisiblePage > 2) pages.push('start-ellipsis');
+    for (let page = firstVisiblePage; page <= lastVisiblePage; page += 1) pages.push(page);
+    if (lastVisiblePage < totalPages - 1) pages.push('end-ellipsis');
+    pages.push(totalPages);
+    return pages;
+  }, [safeCurrentPage, totalPages]);
+
+  useEffect(() => {
+    if (currentPage !== safeCurrentPage) setCurrentPage(safeCurrentPage);
+  }, [currentPage, safeCurrentPage]);
 
   // -----------------------------------------------------------
   // RESET ALL FILTERS
@@ -267,6 +441,7 @@ export const CategoriesAdmin = () => {
     setSearchTerm('');
     setStatusFilter('All');
     setTypeFilter('All');
+    setCurrentPage(1);
     setOpenDropdown(null);
   };
 
@@ -278,9 +453,10 @@ export const CategoriesAdmin = () => {
     setCategoryForm({
       name: '',
       subcategoriesCount: 3,
-      displayOrder: categoriesList.length + 1,
+      displayOrder: 1,
       status: 'Active',
-      categoryType: 'Main Course'
+      categoryType: 'Main Course',
+      image: ''
     });
     setModalOpen(true);
   };
@@ -292,9 +468,39 @@ export const CategoriesAdmin = () => {
       subcategoriesCount: cat.subcategories,
       displayOrder: cat.displayOrder,
       status: cat.status,
-      categoryType: cat.type || 'Main Course'
+      categoryType: cat.type || 'Main Course',
+      image: cat.image || ''
     });
     setModalOpen(true);
+  };
+
+  const handleCategoryImageUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCategoryForm((prev) => ({ ...prev, image: reader.result }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleDeleteCategory = (cat) => {
+    if (!cat) return;
+    try {
+      const deletedKey = 'lunar_admin_deleted_categories_v1';
+      const existing = JSON.parse(localStorage.getItem(deletedKey) || '[]');
+      const nextDeleted = new Set(Array.isArray(existing) ? existing : []);
+      if (cat.name) nextDeleted.add(String(cat.name).trim().toLowerCase());
+      (cat.previousNames || []).forEach((n) => {
+        if (n) nextDeleted.add(String(n).trim().toLowerCase());
+      });
+      localStorage.setItem(deletedKey, JSON.stringify(Array.from(nextDeleted)));
+    } catch {
+      // ignore storage errors
+    }
+    setCategoriesList((prev) => prev.filter((c) => c.id !== cat.id));
   };
 
   const handleSaveCategory = (e) => {
@@ -302,6 +508,18 @@ export const CategoriesAdmin = () => {
     if (!categoryForm.name.trim()) return;
 
     const matchedOption = getMenuCategoryOption(categoryForm.categoryType);
+    const trimmedName = categoryForm.name.trim();
+
+    try {
+      const deletedKey = 'lunar_admin_deleted_categories_v1';
+      const existing = JSON.parse(localStorage.getItem(deletedKey) || '[]');
+      if (Array.isArray(existing)) {
+        const filtered = existing.filter((n) => String(n).trim().toLowerCase() !== trimmedName.toLowerCase());
+        localStorage.setItem(deletedKey, JSON.stringify(filtered));
+      }
+    } catch {
+      // ignore storage errors
+    }
 
     if (editingCategory) {
       setCategoriesList(prev =>
@@ -309,31 +527,52 @@ export const CategoriesAdmin = () => {
           cat.id === editingCategory.id
             ? {
                 ...cat,
-                name: categoryForm.name.trim(),
+                name: trimmedName,
                 icon: matchedOption?.icon || cat.icon || UtensilsCrossed,
                 subcategories: Number(categoryForm.subcategoriesCount),
                 displayOrder: Number(categoryForm.displayOrder),
                 status: categoryForm.status,
-                type: categoryForm.categoryType
+                type: categoryForm.categoryType,
+                image: categoryForm.image || '',
+                previousNames: cat.name && cat.name !== trimmedName
+                  ? Array.from(new Set([...(cat.previousNames || []), cat.name]))
+                  : (cat.previousNames || [])
               }
             : cat
         )
       );
     } else {
-      const newCat = {
-        id: `CAT-00${categoriesList.length + 1}`,
-        name: categoryForm.name.trim(),
-        icon: matchedOption?.icon || UtensilsCrossed,
-        subcategories: Number(categoryForm.subcategoriesCount),
-        foodItems: 0,
-        displayOrder: Number(categoryForm.displayOrder),
-        status: categoryForm.status,
-        createdDate: 'Oct 19, 2026',
-        type: categoryForm.categoryType
-      };
-      setCategoriesList(prev => [...prev, newCat]);
+      setCategoriesList((prev) => {
+        const displayOrder = Math.min(
+          Math.max(1, Number(categoryForm.displayOrder) || 1),
+          prev.length + 1
+        );
+        const newCat = {
+          id: getNextCategoryId(prev),
+          name: trimmedName,
+          icon: matchedOption?.icon || UtensilsCrossed,
+          subcategories: Number(categoryForm.subcategoriesCount),
+          foodItems: 0,
+          displayOrder,
+          status: categoryForm.status,
+          type: categoryForm.categoryType,
+          image: categoryForm.image || '',
+          createdDate: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+        };
+        const updated = prev.map((category) => ({
+          ...category,
+          displayOrder: Number(category.displayOrder) >= displayOrder
+            ? Number(category.displayOrder) + 1
+            : category.displayOrder
+        }));
+        updated.splice(displayOrder - 1, 0, newCat);
+        return updated;
+      });
+      setSearchTerm('');
+      setStatusFilter('All');
+      setTypeFilter('All');
+      setCurrentPage(1);
     }
-
     setModalOpen(false);
     setEditingCategory(null);
   };
@@ -412,7 +651,10 @@ export const CategoriesAdmin = () => {
               <input
                 type="text"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder="Search by category name..."
                 className="w-full pl-10 pr-8 py-2.5 rounded-xl border border-[#EFE6DE] bg-white text-xs text-[#33151C] placeholder-[#A99B9A] focus:outline-none focus:border-[#5B1123]/50 focus:ring-1 focus:ring-[#5B1123]/20 transition-all font-medium"
               />
@@ -463,7 +705,7 @@ export const CategoriesAdmin = () => {
                       <button
                         key={st}
                         type="button"
-                        onClick={() => { setStatusFilter(st); setOpenDropdown(null); }}
+                        onClick={() => { setStatusFilter(st); setCurrentPage(1); setOpenDropdown(null); }}
                         className="w-full text-left px-4 py-2 hover:bg-[#FDF2F4] hover:text-[#5B1123] font-medium cursor-pointer"
                       >
                         {st === 'All' ? 'All Status' : st}
@@ -476,7 +718,9 @@ export const CategoriesAdmin = () => {
               {/* Dropdown 2: Category Type */}
               <div className="relative flex-1 min-w-[150px]">
                 {(() => {
-                  const selectedOpt = typeFilter !== 'All' ? getMenuCategoryOption(typeFilter) : null;
+                  const selectedOpt = typeFilter !== 'All'
+                    ? categoryTypeOptions.find((option) => option.id === typeFilter)
+                    : null;
                   const SelectedIcon = selectedOpt?.icon;
                   return (
                     <button
@@ -500,7 +744,8 @@ export const CategoriesAdmin = () => {
                   <MenuCategoryDropdownList
                     value={typeFilter}
                     allLabel="All"
-                    onSelect={(tp) => { setTypeFilter(tp); setOpenDropdown(null); }}
+                    options={categoryTypeOptions}
+                    onSelect={(tp) => { setTypeFilter(tp); setCurrentPage(1); setOpenDropdown(null); }}
                     alignClass="left-0"
                   />
                 )}
@@ -599,9 +844,9 @@ export const CategoriesAdmin = () => {
 
             {/* Table Body Rows */}
             <tbody className="divide-y divide-[#EFE6DE]/60 text-xs">
-              {filteredCategories.length > 0 ? (
-                filteredCategories.map((cat) => {
-                  const Icon = cat.icon || UtensilsCrossed;
+              {paginatedCategories.length > 0 ? (
+                paginatedCategories.map((cat) => {
+                  const Icon = resolveCategoryIcon(cat);
 
                   return (
                     <tr 
@@ -655,9 +900,9 @@ export const CategoriesAdmin = () => {
                         {cat.createdDate}
                       </td>
 
-                      {/* Action: Edit Button */}
+                      {/* Action: Edit + Delete Buttons */}
                       <td className="py-3.5 px-6 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center">
+                        <div className="flex items-center justify-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleOpenEdit(cat)}
@@ -665,6 +910,15 @@ export const CategoriesAdmin = () => {
                           >
                             <Pencil size={12} className="text-[#6C5A59]" />
                             <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(cat)}
+                            aria-label={`Delete ${cat.name}`}
+                            title={`Delete ${cat.name}`}
+                            className="inline-flex items-center justify-center w-7 h-7 rounded-full border border-[#FECACA] bg-white text-[#DC2626] hover:bg-[#FEE2E2] transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <Trash2 size={13} />
                           </button>
                         </div>
                       </td>
@@ -683,40 +937,44 @@ export const CategoriesAdmin = () => {
           </table>
         </div>
 
-        {/* 
-          ========================================================
-          PAGINATION BAR (MATCHING IMAGE 1 EXACTLY)
-          - Left: Showing 1 - 8 of 12 categories
-          - Right: < [ 1 ] 2 >
-          ========================================================
-        */}
-        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-          <p className="text-xs text-[#7A6E71] font-medium">
-            Showing 1 - 8 of 12 categories
-          </p>
-          
+        {/* Pagination for the filtered category list. */}
+        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
           <div className="flex items-center gap-1.5 select-none">
             <button 
               type="button" 
-              className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#EFE6DE] text-gray-500 hover:bg-[#FAF4F0] transition-colors cursor-pointer"
+              onClick={() => setCurrentPage(safeCurrentPage - 1)}
+              disabled={safeCurrentPage <= 1}
+              aria-label="Previous page"
+              className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#EFE6DE] text-gray-500 hover:bg-[#FAF4F0] transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <ChevronLeft size={14} />
             </button>
+            {visiblePageNumbers.map((page) => (
+              typeof page === 'number' ? (
+                <button
+                  key={page}
+                  type="button"
+                  onClick={() => setCurrentPage(page)}
+                  aria-label={`Go to page ${page}`}
+                  aria-current={page === safeCurrentPage ? 'page' : undefined}
+                  className={`w-7 h-7 flex items-center justify-center rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                    page === safeCurrentPage
+                      ? 'bg-[#5B1123] text-white font-bold shadow-2xs'
+                      : 'border border-[#EFE6DE] text-gray-700 hover:bg-[#FAF4F0]'
+                  }`}
+                >
+                  {page}
+                </button>
+              ) : (
+                <span key={page} className="px-1 text-xs text-[#7A6E71]" aria-hidden="true">…</span>
+              )
+            ))}
             <button 
               type="button" 
-              className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#5B1123] text-white font-bold text-xs shadow-2xs"
-            >
-              1
-            </button>
-            <button 
-              type="button" 
-              className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#EFE6DE] text-gray-700 hover:bg-[#FAF4F0] font-medium text-xs transition-colors cursor-pointer"
-            >
-              2
-            </button>
-            <button 
-              type="button" 
-              className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#EFE6DE] text-gray-500 hover:bg-[#FAF4F0] transition-colors cursor-pointer"
+              onClick={() => setCurrentPage(safeCurrentPage + 1)}
+              disabled={safeCurrentPage >= totalPages}
+              aria-label="Next page"
+              className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#EFE6DE] text-gray-500 hover:bg-[#FAF4F0] transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <ChevronRight size={14} />
             </button>
@@ -782,29 +1040,48 @@ export const CategoriesAdmin = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[#6C5A59] font-medium mb-1">Category Type</label>
-                  <select 
-                    value={categoryForm.categoryType}
-                    onChange={(e) => setCategoryForm({...categoryForm, categoryType: e.target.value})}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
-                  >
-                    {MENU_CATEGORY_OPTIONS.filter((opt) => opt.id !== 'All').map((opt) => (
-                      <option key={opt.id} value={opt.id}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[#6C5A59] font-medium mb-1">Status</label>
-                  <select 
-                    value={categoryForm.status}
-                    onChange={(e) => setCategoryForm({...categoryForm, status: e.target.value})}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Inactive">Inactive</option>
-                  </select>
+              <div>
+                <label className="block text-[#6C5A59] font-medium mb-1">Status</label>
+                <select 
+                  value={categoryForm.status}
+                  onChange={(e) => setCategoryForm({...categoryForm, status: e.target.value})}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[#6C5A59] font-medium mb-1.5">Category Image (Shown on Menu Page)</label>
+                <div className="flex items-center gap-3">
+                  <label className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-[#D9C8BF] bg-[#FAF4F0]/60 text-[#5B1123] font-semibold hover:bg-[#FDF2F4] transition-colors cursor-pointer">
+                    <Upload size={14} />
+                    <span>{categoryForm.image ? 'Change Image' : 'Upload Category Image'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleCategoryImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {categoryForm.image ? (
+                    <div className="relative w-12 h-12 rounded-xl overflow-hidden border border-[#EFE6DE] shrink-0">
+                      <img src={categoryForm.image} alt="Preview" className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => setCategoryForm((prev) => ({ ...prev, image: '' }))}
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/60 text-white flex items-center justify-center text-[10px] cursor-pointer"
+                        title="Remove image"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl border border-[#EFE6DE] bg-[#FAF4F0] flex items-center justify-center text-[#8A7A78] shrink-0">
+                      <ImageIcon size={16} />
+                    </div>
+                  )}
                 </div>
               </div>
 

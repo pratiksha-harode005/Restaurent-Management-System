@@ -39,7 +39,7 @@ export const OffersPage = () => {
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F4EDE8] text-[#75696B] text-xs font-bold uppercase tracking-wider">
             <Gift className="w-3.5 h-3.5 text-[#C8A66B]" /> Exclusive Patron Privileges
           </div>
-          <h1 className="font-serif text-3xl sm:text-4xl font-bold text-[#2D2528]">
+          <h1 className="font-hanken text-3xl sm:text-4xl font-bold text-[#2D2528]">
             Special Offers & Seasonal Vouchers
           </h1>
           <p className="text-sm text-[#75696B]">
@@ -67,7 +67,7 @@ export const OffersPage = () => {
                 <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#75696B]">
                   Voucher Code
                 </span>
-                <h3 className="font-serif text-2xl font-bold text-[#2D2528] mt-0.5">
+                <h3 className="font-hanken text-2xl font-bold text-[#2D2528] mt-0.5">
                   {offer.title}
                 </h3>
                 <p className="text-xs text-[#75696B] mt-2 leading-relaxed">
@@ -138,7 +138,7 @@ export const OffersPage = () => {
             <span className="text-xs font-mono font-bold uppercase tracking-widest text-[#C8A66B]">
               Black Gold Membership
             </span>
-            <h3 className="font-serif text-2xl sm:text-3xl font-bold text-[#FFFFFF]">
+            <h3 className="font-hanken text-2xl sm:text-3xl font-bold text-[#FFFFFF]">
               Unlock Complimentary Sommelier Pairings
             </h3>
             <p className="text-xs text-[#FFFFFF] opacity-95 max-w-xl">

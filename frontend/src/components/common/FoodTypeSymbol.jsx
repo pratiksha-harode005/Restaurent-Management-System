@@ -117,11 +117,10 @@ export const resolveDishIsVeg = (dishName, explicitVeg) => {
   return !NON_VEG_KEYWORD_REGEX.test(raw);
 };
 
-/** Standard Veg (green circle in square) / Non-Veg (red triangle in square) dietary symbol. */
+/** Standard Veg (green circle in square) / Non-Veg (red circle in square) dietary symbol. */
 export const FoodTypeSymbol = ({ isVeg, size = 'md' }) => {
   const boxSize = size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4';
   const dotSize = size === 'sm' ? 'w-1.5 h-1.5' : 'w-2 h-2';
-  const triSize = size === 'sm' ? 'w-2 h-2' : 'w-2.5 h-2.5';
 
   if (isVeg) {
     return (
@@ -141,9 +140,7 @@ export const FoodTypeSymbol = ({ isVeg, size = 'md' }) => {
       title="Non-Veg"
       aria-label="Non-Vegetarian"
     >
-      <svg viewBox="0 0 10 10" className={`${triSize} fill-[#DC2626]`} aria-hidden="true">
-        <polygon points="5,1.5 9,8.5 1,8.5" />
-      </svg>
+      <span className={`${dotSize} rounded-full bg-[#DC2626]`} />
     </span>
   );
 };

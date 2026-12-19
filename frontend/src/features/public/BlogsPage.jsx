@@ -70,6 +70,60 @@ const blogStoriesData = [
     image: "/blogs-card-lunar-menu.jpg",
     categoryType: "updates",
   },
+  {
+    id: 7,
+    title: "The Art of Slow-Cooked Osso Buco",
+    description: "Why patience, bone marrow, and saffron risotto create one of Lombardy's most celebrated comfort dishes.",
+    category: "Food & Recipes",
+    date: "Oct 02, 2026",
+    image: "/blogs-card-pasta-burrata.jpg",
+    categoryType: "food",
+  },
+  {
+    id: 8,
+    title: "Pairing Italian Wines with Autumn Plates",
+    description: "Our sommelier shares simple pairing notes from Barolo to Chianti Classico for your next dinner.",
+    category: "Dining Experiences",
+    date: "Sep 28, 2026",
+    image: "/blogs-card-romantic-dinner.jpg",
+    categoryType: "dining",
+  },
+  {
+    id: 9,
+    title: "A Morning Inside Our Fresh Pasta Lab",
+    description: "How our culinary team rolls, shapes, and rests handmade tagliatelle and ravioli before dinner service.",
+    category: "Chef's Stories",
+    date: "Sep 22, 2026",
+    image: "/blogs-card-behind-kitchen.jpg",
+    categoryType: "chef",
+  },
+  {
+    id: 10,
+    title: "Farm-to-Table Heirloom Tomatoes & Basil",
+    description: "Tracing our Caprese and wood-fired sauces back to local growers who harvest at peak ripeness.",
+    category: "Food & Recipes",
+    date: "Sep 18, 2026",
+    image: "/blogs-card-caprese-salad.jpg",
+    categoryType: "food",
+  },
+  {
+    id: 11,
+    title: "Private Celebrations in the East Archway Salon",
+    description: "Host intimate anniversaries, family feasts, and curated tasting menus in our private dining suite.",
+    category: "Dining Experiences",
+    date: "Sep 12, 2026",
+    image: "/blogs-card-ambience-grand.jpg",
+    categoryType: "dining",
+  },
+  {
+    id: 12,
+    title: "Introducing Our Seasonal Truffle Tasting Menu",
+    description: "Limited-edition black truffle courses, artisanal desserts, and signature aperitivos now available nightly.",
+    category: "Restaurant Updates",
+    date: "Sep 05, 2026",
+    image: "/blogs-card-lunar-menu.jpg",
+    categoryType: "updates",
+  },
 ];
 
 const filterCategories = [
@@ -80,7 +134,7 @@ const filterCategories = [
 ];
 
 export const BlogsPage = () => {
-  const [heroVisible, setHeroVisible] = useState(false);
+  const [heroVisible, setHeroVisible] = useState(true);
   const featuredRef = useRef(null);
   const [featuredVisible, setFeaturedVisible] = useState(false);
 
@@ -465,16 +519,29 @@ export const BlogsPage = () => {
             ))}
           </div>
 
-          {/* Load More Button matching Image 1 */}
-          <div className="flex justify-center mt-8 sm:mt-10 mb-0">
-            <button
-              onClick={() => setDisplayCount(prev => (prev >= 6 ? 6 : prev + 3))}
-              className="px-6 sm:px-7 py-3 rounded-full bg-white hover:bg-[#FAF5EE] border border-[#EADBCC] text-xs sm:text-sm font-semibold text-[#2B1B1F] hover:text-[#4C1824] shadow-xs hover:shadow-md inline-flex items-center gap-2 transition-all duration-200 cursor-pointer active:scale-95"
-            >
-              <span>Load More</span>
-              <RefreshCw className="w-3.5 h-3.5 text-[#8C3445]" />
-            </button>
-          </div>
+          {/* Load More / Show Less Button */}
+          {filteredStories.length > 6 && (
+            <div className="flex justify-center mt-8 sm:mt-10 mb-0">
+              {displayCount < filteredStories.length ? (
+                <button
+                  type="button"
+                  onClick={() => setDisplayCount(prev => Math.min(filteredStories.length, prev + 3))}
+                  className="px-6 sm:px-7 py-3 rounded-full bg-white hover:bg-[#FAF5EE] border border-[#EADBCC] text-xs sm:text-sm font-semibold text-[#2B1B1F] hover:text-[#4C1824] shadow-xs hover:shadow-md inline-flex items-center gap-2 transition-all duration-200 cursor-pointer active:scale-95"
+                >
+                  <span>Load More</span>
+                  <RefreshCw className="w-3.5 h-3.5 text-[#8C3445]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setDisplayCount(6)}
+                  className="px-6 sm:px-7 py-3 rounded-full bg-white hover:bg-[#FAF5EE] border border-[#EADBCC] text-xs sm:text-sm font-semibold text-[#2B1B1F] hover:text-[#4C1824] shadow-xs hover:shadow-md inline-flex items-center gap-2 transition-all duration-200 cursor-pointer active:scale-95"
+                >
+                  <span>Show Less</span>
+                </button>
+              )}
+            </div>
+          )}
 
         </div>
       </section>

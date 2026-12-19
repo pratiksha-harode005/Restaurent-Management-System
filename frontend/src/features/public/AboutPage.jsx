@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { 
+import {
   ArrowRight,
   Coffee,
   Scan,
@@ -11,7 +11,7 @@ import {
 
 export const AboutPage = () => {
   const navigate = useNavigate();
-  const [heroVisible, setHeroVisible] = useState(false);
+  const [heroVisible, setHeroVisible] = useState(true);
   const servicesRef = useRef(null);
   const servicesCardsRef = useRef(null);
   const [servicesVisible, setServicesVisible] = useState(false);
@@ -32,8 +32,10 @@ export const AboutPage = () => {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
           if (entry.target === servicesRef.current) {
-            setServicesVisible(entry.isIntersecting);
+            setServicesVisible(true);
+            observer.unobserve(entry.target);
           }
         });
       },
@@ -43,8 +45,10 @@ export const AboutPage = () => {
     const cardsObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
           if (entry.target === servicesCardsRef.current) {
-            setServicesCardsVisible(entry.isIntersecting);
+            setServicesCardsVisible(true);
+            cardsObserver.unobserve(entry.target);
           }
         });
       },
@@ -72,9 +76,9 @@ export const AboutPage = () => {
       <section className="relative w-full bg-[#4C1824] pt-24 sm:pt-26 md:pt-28 lg:pt-30 pb-12 sm:pb-16 md:pb-20 overflow-hidden text-white">
         <div className="w-full px-5 sm:px-8 md:px-12 lg:px-16 xl:px-20 max-w-[1720px] mx-auto">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 xl:gap-16 items-center">
-            
+
             {/* Left Column: Heading & Narrative */}
-            <div 
+            <div
               style={{
                 transform: heroVisible ? 'translateY(0) scale(1)' : 'translateY(30px) scale(0.98)',
                 opacity: heroVisible ? 1 : 0,
@@ -99,7 +103,7 @@ export const AboutPage = () => {
             </div>
 
             {/* Right Column: Moon-View Dining Table Photo */}
-            <div 
+            <div
               style={{
                 transform: heroVisible ? 'translateY(0) scale(1)' : 'translateY(40px) scale(0.96)',
                 opacity: heroVisible ? 1 : 0,
@@ -138,7 +142,7 @@ export const AboutPage = () => {
          ======================================================== */}
       <section className="w-full bg-[#FAF7F2] border-b border-[#E8DDD4]/60 overflow-hidden font-hanken">
         <div className="w-full grid grid-cols-1 lg:grid-cols-2 items-stretch min-h-[500px] lg:min-h-[580px] xl:min-h-[640px]">
-          
+
           {/* LHS: Full-bleed photo with quote overlay */}
           <div className="relative w-full min-h-[440px] sm:min-h-[520px] lg:min-h-full overflow-hidden group">
             <img
@@ -148,7 +152,7 @@ export const AboutPage = () => {
             />
             {/* Dark gradient for text readability matching Image 4 */}
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />
-            
+
             {/* Quote content placed at bottom-left */}
             <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8 md:p-10 lg:p-12 z-10">
               {/* Warm Orange quotation mark matching Reference Image 4 */}
@@ -233,9 +237,9 @@ export const AboutPage = () => {
          ======================================================== */}
       <section ref={servicesRef} className="w-full bg-[#4A121E] py-16 sm:py-20 md:py-24 font-hanken overflow-hidden">
         <div className="w-full px-5 sm:px-8 md:px-12 lg:px-16 xl:px-20 max-w-[1720px] mx-auto">
-          
+
           {/* Header Area with Smooth Scroll Entrance Animation */}
-          <div 
+          <div
             style={{
               transform: servicesVisible ? 'translateY(0)' : 'translateY(30px)',
               opacity: servicesVisible ? 1 : 0,
@@ -261,9 +265,9 @@ export const AboutPage = () => {
 
           {/* 3 Service Cards Grid: Simultaneous Bottom-to-Top Animation */}
           <div ref={servicesCardsRef} className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-7 lg:gap-8 xl:gap-9 items-stretch mt-10 sm:mt-12">
-            
+
             {/* ---------------- CARD 1: Dining Experiences ---------------- */}
-            <div 
+            <div
               style={{
                 transform: servicesCardsVisible ? 'translateY(0)' : 'translateY(110px)',
                 opacity: servicesCardsVisible ? 1 : 0,
@@ -379,7 +383,7 @@ export const AboutPage = () => {
             </div>
 
             {/* ---------------- CARD 2: Events & Celebrations ---------------- */}
-            <div 
+            <div
               style={{
                 transform: servicesCardsVisible ? 'translateY(0)' : 'translateY(110px)',
                 opacity: servicesCardsVisible ? 1 : 0,
@@ -475,7 +479,7 @@ export const AboutPage = () => {
             </div>
 
             {/* ---------------- CARD 3: Digital Convenience ---------------- */}
-            <div 
+            <div
               style={{
                 transform: servicesCardsVisible ? 'translateY(0)' : 'translateY(110px)',
                 opacity: servicesCardsVisible ? 1 : 0,
@@ -566,7 +570,7 @@ export const AboutPage = () => {
           </div>
 
           {/* Centered Bottom CTA Button with Entrance Animation (White Pill) */}
-          <div 
+          <div
             style={{
               transform: servicesVisible ? 'translateY(0)' : 'translateY(40px)',
               opacity: servicesVisible ? 1 : 0,
@@ -609,7 +613,7 @@ export const AboutPage = () => {
       <section className="w-full bg-[#FAF7F2] pt-14 sm:pt-18 md:pt-20 pb-6 sm:pb-8 font-hanken overflow-hidden">
         <div className="w-full px-5 sm:px-8 md:px-12 lg:px-16 xl:px-20 max-w-[1720px] mx-auto">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 xl:gap-20 items-center">
-            
+
             {/* Left Column (LHS Content) */}
             <div className="lg:col-span-6 xl:col-span-6 space-y-6">
               <div>
@@ -631,7 +635,7 @@ export const AboutPage = () => {
 
               {/* 3 Feature Items */}
               <div className="space-y-4 sm:space-y-5 pt-2">
-                
+
                 {/* Item 1 */}
                 <div className="flex items-center gap-4 group cursor-default">
                   <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white border border-[#EADBCC] flex items-center justify-center shrink-0 shadow-xs group-hover:border-[#4C1824]/40 group-hover:scale-105 transition-all">
@@ -677,7 +681,7 @@ export const AboutPage = () => {
             {/* Right Column (RHS Layered Offset Card matching Image 1 & 3) */}
             <div className="lg:col-span-6 xl:col-span-6 flex justify-center lg:justify-end">
               <div className="relative w-full max-w-[540px] pt-4 pr-4 sm:pt-5 sm:pr-5 group">
-                
+
                 {/* Burgundy Backdrop Card (offset to top-right) */}
                 <div className="absolute top-0 right-0 w-[calc(100%-12px)] h-[calc(100%-12px)] rounded-[28px] sm:rounded-[34px] bg-[#4C1824] pointer-events-none shadow-md transition-transform duration-500 group-hover:translate-x-1 group-hover:-translate-y-1" />
 
@@ -709,7 +713,7 @@ export const AboutPage = () => {
          ======================================================== */}
       <section className="w-full px-4 sm:px-6 md:px-10 lg:px-14 xl:px-20 max-w-[1720px] mx-auto pt-4 sm:pt-6 pb-2 sm:pb-4 font-hanken">
         <div className="relative w-full rounded-[28px] sm:rounded-[36px] md:rounded-[44px] overflow-hidden bg-gradient-to-br from-[#4A0E1B] via-[#350711] to-[#24040A] py-12 sm:py-16 md:py-18 px-6 sm:px-12 md:px-16 text-center text-white shadow-xl shadow-[#350711]/20 border border-white/10">
-          
+
           {/* Subtle warm ambient glow behind heading */}
           <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-48 bg-[#FABE24]/10 rounded-full blur-3xl pointer-events-none" />
 

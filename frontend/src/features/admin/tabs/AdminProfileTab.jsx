@@ -136,7 +136,35 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
 
   const handleSaveProfile = (e) => {
     e.preventDefault();
-    setSyncedProfile({ ...editProfileForm });
+    const cleanName = String(editProfileForm.name || '').trim();
+    const cleanEmail = String(editProfileForm.email || '').trim();
+    const cleanPhone = String(editProfileForm.phone || '').replace(/\D/g, '');
+    const cleanDob = String(editProfileForm.dob || '').trim();
+
+    if (!cleanName || !/^[A-Za-z\s]+$/.test(cleanName)) {
+      alert('Full Name must contain alphabets only.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.com$/i.test(cleanEmail)) {
+      alert('Email Address must be in valid email format ending with .com');
+      return;
+    }
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      alert('Phone Number must be exactly 10 digits.');
+      return;
+    }
+    if (cleanDob && !/^\d{2}\s(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s\d{4}$/.test(cleanDob)) {
+      alert('Date of Birth must be in "18 Aug 1998" format.');
+      return;
+    }
+
+    setSyncedProfile({
+      ...editProfileForm,
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      dob: cleanDob
+    });
     setEditProfileModalOpen(false);
   };
 
@@ -453,8 +481,13 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                   type="text"
                   required
                   value={editProfileForm.name}
-                  onChange={(e) => setEditProfileForm({ ...editProfileForm, name: e.target.value })}
-                  className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                  onChange={(e) =>
+                    setEditProfileForm({
+                      ...editProfileForm,
+                      name: e.target.value.replace(/[^A-Za-z\s]/g, '')
+                    })
+                  }
+                  className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                 />
               </div>
 
@@ -462,11 +495,19 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                 <div>
                   <label className="text-xs font-bold uppercase text-[#7A6E71] block mb-1">Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
                     required
-                    value={editProfileForm.phone}
-                    onChange={(e) => setEditProfileForm({ ...editProfileForm, phone: e.target.value })}
-                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                    placeholder="10-digit number"
+                    value={String(editProfileForm.phone || '').replace(/\D/g, '').slice(0, 10)}
+                    onChange={(e) =>
+                      setEditProfileForm({
+                        ...editProfileForm,
+                        phone: e.target.value.replace(/\D/g, '').slice(0, 10)
+                      })
+                    }
+                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                   />
                 </div>
                 <div>
@@ -475,8 +516,11 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                     type="email"
                     required
                     value={editProfileForm.email}
-                    onChange={(e) => setEditProfileForm({ ...editProfileForm, email: e.target.value })}
-                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/\s/g, '').replace(/(\.com).*$/i, '$1');
+                      setEditProfileForm({ ...editProfileForm, email: val });
+                    }}
+                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                   />
                 </div>
               </div>
@@ -489,7 +533,7 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                     required
                     value={editProfileForm.location}
                     onChange={(e) => setEditProfileForm({ ...editProfileForm, location: e.target.value })}
-                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                   />
                 </div>
                 <div>
@@ -497,7 +541,7 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                   <select
                     value={editProfileForm.gender}
                     onChange={(e) => setEditProfileForm({ ...editProfileForm, gender: e.target.value })}
-                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                    className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                   >
                     <option value="Male">Male</option>
                     <option value="Female">Female</option>
@@ -510,10 +554,16 @@ export const AdminProfileTab = ({ currentUser, profileData: controlledProfile, o
                 <label className="text-xs font-bold uppercase text-[#7A6E71] block mb-1">Date of Birth</label>
                 <input
                   type="text"
-                  placeholder="e.g. 12 Aug 1988"
+                  maxLength={11}
+                  placeholder="e.g. 18 Aug 1998"
                   value={editProfileForm.dob}
-                  onChange={(e) => setEditProfileForm({ ...editProfileForm, dob: e.target.value })}
-                  className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#541525]"
+                  onChange={(e) =>
+                    setEditProfileForm({
+                      ...editProfileForm,
+                      dob: e.target.value.replace(/[^0-9A-Za-z\s]/g, '').slice(0, 11)
+                    })
+                  }
+                  className="w-full p-2.5 rounded-xl border border-[#EFE5DE] text-xs font-semibold outline-none focus:outline-none focus:border-[#541525] focus:ring-1 focus:ring-[#541525]"
                 />
               </div>
 

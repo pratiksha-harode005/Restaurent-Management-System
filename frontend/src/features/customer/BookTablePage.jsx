@@ -4,27 +4,31 @@ import gsap from 'gsap';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useAppStore } from '../../store/store';
+import apiClient from '../../api/axiosClient';
 import { generateBookingId } from '../../utils/helpers';
 import { getTableBookingAmount, loadRazorpayCheckout } from '../../utils/razorpay';
-import { 
-  Calendar, 
-  Clock, 
-  Users, 
-  CheckCircle2, 
+import { readTableStatusOverrides, normalizeTableNumber, TABLE_STATUS_OVERRIDES_KEY } from '../../utils/tableReservations';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  Calendar,
+  Clock,
+  Users,
+  CheckCircle2,
   Check,
-  ArrowRight, 
-  ArrowLeft, 
-  ChevronDown, 
+  ArrowRight,
+  ArrowLeft,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Sun,
   Moon,
-  UtensilsCrossed, 
-  Umbrella, 
-  Sparkles, 
-  User, 
-  Phone, 
-  Mail, 
+  UtensilsCrossed,
+  Umbrella,
+  Sparkles,
+  User,
+  Phone,
+  Mail,
   MessageSquare,
   MessageCircle,
   Share2,
@@ -46,6 +50,124 @@ import {
   Lock,
   BadgeCheck
 } from 'lucide-react';
+
+const parsePreferredTime = (value) => {
+  const raw = String(value || '').trim().toUpperCase();
+  const twelveHour = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (twelveHour) {
+    const hour = Number(twelveHour[1]);
+    const minute = Number(twelveHour[2]);
+    if (hour < 1 || hour > 12 || minute > 59) return null;
+    let hour24 = hour % 12;
+    if (twelveHour[3] === 'PM') hour24 += 12;
+    return {
+      minutes: hour24 * 60 + minute,
+      time24: `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${twelveHour[3]}`
+    };
+  }
+  const twentyFourHour = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (!twentyFourHour) return null;
+  const hour = Number(twentyFourHour[1]);
+  const minute = Number(twentyFourHour[2]);
+  if (hour > 23 || minute > 59) return null;
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  return {
+    minutes: hour * 60 + minute,
+    time24: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    label: `${String((hour % 12) || 12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${suffix}`
+  };
+};
+
+const formatPreferredTime = (value) => parsePreferredTime(value)?.label || '07:30 PM';
+
+const timeToMinutes = (value) => parsePreferredTime(value)?.minutes ?? null;
+
+const getReservationHours = (dateKey) => {
+  const match = String(dateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dateValue = new Date(year, month - 1, day);
+  if (dateValue.getFullYear() !== year || dateValue.getMonth() !== month - 1 || dateValue.getDate() !== day) return null;
+
+  const weekday = dateValue.getDay();
+  if (weekday === 1) return { closed: true, dayLabel: 'Monday' };
+  if (weekday >= 2 && weekday <= 5) {
+    return {
+      closed: false,
+      dayLabel: 'Tuesday-Friday',
+      openingMinutes: 10 * 60,
+      closingMinutes: 21 * 60,
+      openingLabel: '10:00 AM',
+      closingLabel: '09:00 PM'
+    };
+  }
+  return {
+    closed: false,
+    dayLabel: 'Saturday-Sunday',
+    openingMinutes: 9 * 60,
+    closingMinutes: 22 * 60,
+    openingLabel: '09:00 AM',
+    closingLabel: '10:00 PM'
+  };
+};
+
+const getPreferredTimeError = (dateKey, parsedTime) => {
+  if (!parsedTime) return 'Enter a valid preferred time, such as 05:12 PM.';
+  const hours = getReservationHours(dateKey);
+  if (!hours) return 'Choose a valid reservation date.';
+  if (hours.closed) return 'Reservations are unavailable on Mondays.';
+  if (parsedTime.minutes < hours.openingMinutes) {
+    return `On ${hours.dayLabel}, start times begin at ${hours.openingLabel}.`;
+  }
+  if (parsedTime.minutes > hours.closingMinutes) {
+    return `On ${hours.dayLabel}, start times must be no later than ${hours.closingLabel}.`;
+  }
+  return '';
+};
+
+const timeInputFromMinutes = (minutes) => {
+  const wrapped = ((Math.trunc(minutes) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`;
+};
+
+const formatReservationEnd = (startTime, durationMinutes) => {
+  const startMinutes = timeToMinutes(startTime);
+  if (startMinutes === null || !Number.isFinite(durationMinutes)) return '';
+  const totalMinutes = startMinutes + durationMinutes;
+  const daysLater = Math.floor(totalMinutes / 1440);
+  const endTime = formatPreferredTime(timeInputFromMinutes(totalMinutes));
+  if (daysLater === 1) return `${endTime} (next day)`;
+  if (daysLater > 1) return `${endTime} (+${daysLater} days)`;
+  return endTime;
+};
+
+const formatDuration = (minutes) => {
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  if (!hours) return `${remainingMinutes} min`;
+  if (!remainingMinutes) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  return `${hours} hr ${remainingMinutes} min`;
+};
+
+const parseDurationInput = (value) => {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(\d+)(?:\.(\d{2})|:(\d{1,2}))?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2] ?? match[3] ?? 0);
+  if (!Number.isSafeInteger(hours) || minutes > 59) return null;
+  const totalMinutes = (hours * 60) + minutes;
+  return Number.isSafeInteger(totalMinutes) && totalMinutes >= 15 ? totalMinutes : null;
+};
+
+const formatDurationInput = (totalMinutes) => {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}.${String(minutes).padStart(2, '0')}`;
+};
 
 // Indoor Dining Tables: Strictly 2, 4, and 6 Seaters mapped to HD 3D Floor Plan (User Reference Image)
 const indoorTables = [
@@ -300,11 +422,7 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
       : table.capacity === 6
         ? '/lunar_outdoor_seated_pov_6seater.jpg?v=8'
         : '/lunar_outdoor_seated_pov_2seater.jpg?v=8'
-    : table.capacity === 4
-      ? '/lunar_seated_pov_4seater.jpg?v=8'
-      : table.capacity === 6
-        ? '/lunar_seated_pov_6seater.jpg?v=8'
-        : '/lunar_seated_pov_2seater.jpg?v=8';
+    : '/lunar_seated_pov_2seater.jpg?v=9';
 
   // Initial longitude based on chair perspective:
   const getInitialLon = () => {
@@ -346,19 +464,20 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
     // Radius 600, thetaSpan = 212 degrees (covers full visual field with safety buffer beyond camera pan)
     const R = 600;
     const thetaSpan = Math.PI * 1.18; // ~212.4 degrees
-    const H = (R * thetaSpan) / (1376 / 768); // ~1224, perfectly preserving photo aspect ratio without zoom distortion
+    const H = (R * thetaSpan) / (2048 / 1152); // Exact 16:9 ratio matching 2048x1152 POV image without distortion
     const geometry = new THREE.CylinderGeometry(R, R, H, 64, 1, true, -thetaSpan / 2, thetaSpan);
-    geometry.scale(1, 1, 1); // Native orientation: -X is LHS, +X is RHS, +Z is center
+    geometry.scale(1, 1, 1); // Native orientation: +X is LHS, -X is RHS, +Z is center
 
     const texture = new THREE.TextureLoader().load(povImage);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearFilter;
+    texture.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = false;
+    texture.generateMipmaps = true;
 
-    const material = new THREE.MeshBasicMaterial({ 
-      map: texture, 
-      side: THREE.DoubleSide 
+    const material = new THREE.MeshBasicMaterial({
+      map: texture,
+      side: THREE.DoubleSide
     });
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(0, -10, 0); // Position table perfectly at lower-center
@@ -368,6 +487,7 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
     let onPointerDownMouseX = 0, onPointerDownMouseY = 0;
     let onPointerDownLon = 0, onPointerDownLat = 0;
     let lon = getInitialLon(), lat = -2;
+    let targetLon = lon, targetLat = lat;
     let phi = 0, theta = 0;
     let currentFov = 64;
 
@@ -384,10 +504,14 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
     camera.fov = startFov;
     camera.updateProjectionMatrix();
 
+    const MAX_LON = 56;
+    const MAX_LAT = 14;
+    const initialLon = getInitialLon();
+
     const updateCamera = () => {
       // Clamped within cylinder safe bounds so camera never sees past the photo:
-      lat = Math.max(-14, Math.min(14, lat));
-      lon = Math.max(-46, Math.min(46, lon));
+      lat = Math.max(-MAX_LAT, Math.min(MAX_LAT, lat));
+      lon = Math.max(-MAX_LON, Math.min(MAX_LON, lon));
 
       phi = THREE.MathUtils.degToRad(90 - lat);
       theta = THREE.MathUtils.degToRad(lon);
@@ -413,12 +537,16 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
         camera.updateProjectionMatrix();
         setFov(Math.round(currentFov));
       }
+      if (!isUserInteracting) {
+        lon += (targetLon - lon) * 0.12;
+        lat += (targetLat - lat) * 0.12;
+      }
       updateCamera();
     };
     animate();
 
     const onPointerDown = (e) => {
-      if (e.isPrimary === false) return;
+      if (e.isPrimary === false || e.pointerType !== 'touch') return;
       isUserInteracting = true;
       onPointerDownMouseX = e.clientX;
       onPointerDownMouseY = e.clientY;
@@ -429,13 +557,35 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
 
     const onPointerMove = (e) => {
       if (!isUserInteracting) return;
-      lon = Math.max(-46, Math.min(46, (onPointerDownMouseX - e.clientX) * 0.16 + onPointerDownLon));
-      lat = Math.max(-14, Math.min(14, (e.clientY - onPointerDownMouseY) * 0.16 + onPointerDownLat));
+      lon = Math.max(-MAX_LON, Math.min(MAX_LON, (onPointerDownMouseX - e.clientX) * 0.16 + onPointerDownLon));
+      lat = Math.max(-MAX_LAT, Math.min(MAX_LAT, (e.clientY - onPointerDownMouseY) * 0.16 + onPointerDownLat));
+      targetLon = lon;
+      targetLat = lat;
+    };
+
+    const onContainerMouseMove = (e) => {
+      if (isUserInteracting || e.pointerType === 'touch') return;
+      const rect = container.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const rawX = (e.clientX - rect.left) / rect.width;
+      const rawY = (e.clientY - rect.top) / rect.height;
+      const nx = Math.max(0, Math.min(1, (rawX - 0.08) / 0.84));
+      const ny = Math.max(0, Math.min(1, (rawY - 0.08) / 0.84));
+      // +lon turns camera LEFT (+X / LHS), -lon turns camera RIGHT (-X / RHS)
+      const tX = (0.5 - nx) * 2;
+      targetLon = tX >= 0
+        ? initialLon + tX * (MAX_LON - initialLon)
+        : initialLon + tX * (initialLon + MAX_LON);
+      targetLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, -2 + (0.5 - ny) * 24));
+    };
+
+    const onContainerMouseLeave = () => {
+      // Keep the current camera angle cleanly so LHS/RHS edges never bounce back
     };
 
     const onPointerUp = (e) => {
       isUserInteracting = false;
-      try { container.releasePointerCapture?.(e.pointerId); } catch {}
+      try { container.releasePointerCapture?.(e.pointerId); } catch { }
     };
 
     const onWheel = (e) => {
@@ -460,6 +610,8 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
     };
 
     container.addEventListener('pointerdown', onPointerDown);
+    container.addEventListener('pointermove', onContainerMouseMove);
+    container.addEventListener('pointerleave', onContainerMouseLeave);
     container.addEventListener('touchmove', preventTouchScroll, { passive: false });
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
@@ -469,12 +621,12 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
 
     threeRef.current = {
       rotateBy: (deltaLon, deltaLat = 0) => {
-        lon = Math.max(-46, Math.min(46, lon + deltaLon));
-        lat = Math.max(-14, Math.min(14, lat + deltaLat));
+        targetLon = Math.max(-MAX_LON, Math.min(MAX_LON, targetLon + deltaLon));
+        targetLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, targetLat + deltaLat));
       },
-      setLonLat: (targetLon, targetLat = -2) => {
-        lon = Math.max(-46, Math.min(46, targetLon));
-        lat = Math.max(-14, Math.min(14, targetLat));
+      setLonLat: (nextLon, nextLat = -2) => {
+        targetLon = Math.max(-MAX_LON, Math.min(MAX_LON, nextLon));
+        targetLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, nextLat));
       },
       zoomBy: (deltaFov) => {
         currentFov = Math.max(50, Math.min(80, currentFov + deltaFov));
@@ -483,8 +635,10 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
         setFov(Math.round(currentFov));
       },
       reset: () => {
-        lon = getInitialLon();
+        lon = initialLon;
         lat = -2;
+        targetLon = lon;
+        targetLat = lat;
         currentFov = 64;
         camera.fov = 64;
         camera.position.y = 0;
@@ -496,6 +650,8 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
     return () => {
       cancelAnimationFrame(reqId);
       container.removeEventListener('pointerdown', onPointerDown);
+      container.removeEventListener('pointermove', onContainerMouseMove);
+      container.removeEventListener('pointerleave', onContainerMouseLeave);
       container.removeEventListener('touchmove', preventTouchScroll);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -514,17 +670,17 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
 
   return (
     <div className="relative w-full h-full min-h-[440px] sm:min-h-[600px] rounded-[24px] sm:rounded-[28px] overflow-hidden border border-[#EADBCC] shadow-xs flex flex-col justify-between select-none touch-none overscroll-contain bg-[#140D0E] animate-in fade-in duration-300">
-      
+
       {/* Three.js 360° Spherical Panoramic Canvas Container */}
       <div
         ref={mountRef}
-        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing touch-none"
+        className="absolute inset-0 w-full h-full touch-none"
       />
 
       {/* Atmospheric Subtle Vignette */}
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/50 pointer-events-none" />
 
-      {/* Top Header: Controls & Presets */}
+      {/* Top Header: Back & Chair Info */}
       <div className="relative z-20 p-4 sm:p-5 flex items-center justify-between text-white flex-wrap gap-2 pointer-events-none">
         <div className="flex items-center gap-2 pointer-events-auto">
           <button
@@ -533,73 +689,12 @@ const Chair3DViewInside = ({ table, seat, onBack, onConfirmSeat }) => {
             className="bg-black/75 hover:bg-black/95 text-white text-xs font-semibold px-4 py-2 rounded-full flex items-center gap-2 border border-[#FABE24]/40 backdrop-blur-md shadow-md transition-all cursor-pointer hover:scale-105"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-[#FABE24]" />
-            <span>← Back to Table View</span>
+            <span>Back to Table View</span>
           </button>
 
           <span className="text-xs font-bold text-white bg-black/70 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/20">
             Chair {seat} • {table.name} ({table.type})
           </span>
-        </div>
-
-        {/* 360 Direct Look Controls */}
-        <div className="flex items-center gap-1.5 bg-black/80 backdrop-blur-md px-3 py-1.5 rounded-full border border-white/20 text-white text-xs pointer-events-auto">
-          <span className="text-[11px] text-white/70 mr-1 hidden md:inline">360° View:</span>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.rotateBy(-30, 0)}
-            className="px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-            title="Pan Left (360°)"
-          >
-            ◀ Left
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.rotateBy(30, 0)}
-            className="px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-            title="Pan Right (360°)"
-          >
-            Right ▶
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.rotateBy(0, 15)}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/10 font-bold text-white cursor-pointer text-[10px]"
-            title="Look Up"
-          >
-            ▲
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.rotateBy(0, -15)}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/10 font-bold text-white cursor-pointer text-[10px]"
-            title="Look Down"
-          >
-            ▼
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.zoomBy(-10)}
-            className="px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-            title="Zoom In"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.zoomBy(10)}
-            className="px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-            title="Zoom Out"
-          >
-            −
-          </button>
-          <button
-            type="button"
-            onClick={() => threeRef.current?.reset()}
-            className="p-1 rounded-md hover:bg-white/10 text-white/80 cursor-pointer"
-            title="Center Chair View"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-[#FABE24]" />
-          </button>
         </div>
       </div>
 
@@ -711,7 +806,7 @@ const Table360ExperienceView = ({
     let isUserInteracting = false;
     let onPointerDownMouseX = 0, onPointerDownMouseY = 0;
     let onPointerDownLon = 0, onPointerDownLat = 0;
-    
+
     // Physics-damped interpolation for silky smooth rotation
     let currentLon = 0, targetLon = 0;
     let currentLat = 0, targetLat = 0;
@@ -769,7 +864,7 @@ const Table360ExperienceView = ({
 
     const onPointerUp = (e) => {
       isUserInteracting = false;
-      try { container.releasePointerCapture?.(e.pointerId); } catch {}
+      try { container.releasePointerCapture?.(e.pointerId); } catch { }
     };
 
     const onWheel = (e) => {
@@ -864,7 +959,7 @@ const Table360ExperienceView = ({
 
   return (
     <div className="relative w-full h-full min-h-[440px] sm:min-h-[600px] rounded-[24px] sm:rounded-[28px] overflow-hidden border border-[#EADBCC] shadow-xs flex flex-col justify-between select-none bg-[#140D0E] animate-in fade-in duration-300">
-      
+
       {/* Three.js 3D WebGL Cylindrical Panoramic Canvas */}
       <div
         ref={mountRef}
@@ -883,7 +978,7 @@ const Table360ExperienceView = ({
             className="bg-black/75 hover:bg-black/95 text-white text-xs font-semibold px-4 py-2 rounded-full flex items-center gap-2 border border-[#FABE24]/40 backdrop-blur-md shadow-md transition-all cursor-pointer hover:scale-105"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-[#FABE24]" />
-            <span>{isOutdoor ? '← Back to Terrace View' : '← Back to Full Hall View'}</span>
+            <span>{isOutdoor ? 'Back to Terrace View' : 'Back to Full Hall View'}</span>
           </button>
 
           <span className="text-xs font-bold text-white bg-black/70 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/20">
@@ -983,11 +1078,10 @@ const Table360ExperienceView = ({
                 <button
                   type="button"
                   onClick={() => onToggleSeat(chair.seat)}
-                  className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    isSelected
+                  className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${isSelected
                       ? 'bg-[#4C1824] text-white border border-[#FABE24] shadow-[0_0_12px_rgba(250,190,36,0.6)]'
                       : 'text-white/90 hover:text-white'
-                  }`}
+                    }`}
                   title={`Click to select Chair ${chair.seat} for booking`}
                 >
                   <UtensilsCrossed className="w-3 h-3 text-[#FABE24]" />
@@ -1021,11 +1115,10 @@ const Table360ExperienceView = ({
                 key={seat}
                 type="button"
                 onClick={() => onToggleSeat(seat)}
-                className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  isSelected
+                className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${isSelected
                     ? 'bg-[#FABE24] text-[#1F1416] shadow-[0_0_15px_rgba(250,190,36,0.6)]'
                     : 'bg-black/70 hover:bg-black/90 text-white border border-white/20'
-                }`}
+                  }`}
               >
                 <span>Chair {seat}</span>
                 {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
@@ -1103,18 +1196,25 @@ const Continuous3DHallScene = ({
   const applyTransform = () => {
     if (!worldRef.current) return;
     const { x, y, scale, rotX, rotY } = transformState.current;
-    worldRef.current.style.transform = `translate3d(${x}%, ${y}%, 0px) scale(${scale}) perspective(1200px) rotateX(${rotX}deg) rotateY(${rotY}deg)`;
+    // Order (right-to-left): center target table -> 3D tilt around table -> zoom -> perspective
+    worldRef.current.style.transform = `perspective(1100px) scale(${scale}) rotateX(${rotX}deg) rotateY(${rotY}deg) translate3d(${x}%, ${y}%, 0px)`;
+  };
+
+  const getZoomedBase = (table) => {
+    const tx = parseFloat(table.position.left);
+    const ty = parseFloat(table.position.top);
+    return {
+      baseX: Math.max(-28, Math.min(28, 50 - tx)),
+      baseY: Math.max(-23, Math.min(23, 50 - ty))
+    };
   };
 
   // Smooth GSAP Camera Flight when selecting a table or returning to floor
   useEffect(() => {
     panOffset.current = { x: 0, y: 0 };
     if (flyingToTable) {
-      const tx = parseFloat(flyingToTable.position.left);
-      const ty = parseFloat(flyingToTable.position.top);
-      const targetScale = 2.45;
-      const targetX = 50 - tx;
-      const targetY = 50 - ty;
+      const { baseX: targetX, baseY: targetY } = getZoomedBase(flyingToTable);
+      const targetScale = 2.35;
 
       gsap.killTweensOf(transformState.current);
       gsap.to(transformState.current, {
@@ -1148,17 +1248,14 @@ const Continuous3DHallScene = ({
         }
       });
     } else if (viewMode === 'table' && selectedTable && !flyingToTable) {
-      const tx = parseFloat(selectedTable.position.left);
-      const ty = parseFloat(selectedTable.position.top);
-      const targetScale = 2.45;
-      const targetX = 50 - tx;
-      const targetY = 50 - ty;
+      const { baseX: targetX, baseY: targetY } = getZoomedBase(selectedTable);
+      const targetScale = 2.35;
 
       gsap.killTweensOf(transformState.current);
       gsap.to(transformState.current, {
         scale: targetScale,
-        x: targetX + panOffset.current.x,
-        y: targetY + panOffset.current.y,
+        x: Math.max(-28, Math.min(28, targetX + panOffset.current.x)),
+        y: Math.max(-23, Math.min(23, targetY + panOffset.current.y)),
         rotX: -2.0,
         rotY: 0,
         duration: 0.7,
@@ -1182,10 +1279,11 @@ const Continuous3DHallScene = ({
 
   // Pointer & Mouse Handlers (Silky smooth 60fps physics-damped motion via GSAP)
   const handlePointerDown = (e) => {
+    if (flyingToTable || isZoomingOut) return;
     if (e.target.closest('button') || e.target.closest('a') || e.target.closest('[role="button"]') || e.target.closest('.no-drag')) {
       return;
     }
-    if (isZoomed) {
+    if (isZoomed && e.pointerType === 'touch') {
       setIsDragging(true);
       e.currentTarget.setPointerCapture?.(e.pointerId);
       dragStart.current = {
@@ -1196,6 +1294,7 @@ const Continuous3DHallScene = ({
   };
 
   const handlePointerMove = (e) => {
+    if (flyingToTable || isZoomingOut) return;
     const clientX = e.clientX || (e.touches && e.touches[0].clientX) || 0;
     const clientY = e.clientY || (e.touches && e.touches[0].clientY) || 0;
 
@@ -1204,20 +1303,42 @@ const Continuous3DHallScene = ({
       const deltaY = clientY - dragStart.current.y;
       dragStart.current = { x: clientX, y: clientY };
 
-      const tx = parseFloat(selectedTable.position.left);
-      const ty = parseFloat(selectedTable.position.top);
-      const baseX = 50 - tx;
-      const baseY = 50 - ty;
+      const { baseX, baseY } = getZoomedBase(selectedTable);
 
-      // Real 3D Camera Pan: Dragging LHS/RHS actually navigates across the terrace view!
-      panOffset.current.x = Math.max(-22, Math.min(22, panOffset.current.x + deltaX * 0.08));
-      panOffset.current.y = Math.max(-14, Math.min(14, panOffset.current.y + deltaY * 0.08));
+      // Touch drag exploration in zoomed view
+      panOffset.current.x = Math.max(-16, Math.min(16, panOffset.current.x + deltaX * 0.08));
+      panOffset.current.y = Math.max(-10, Math.min(10, panOffset.current.y + deltaY * 0.08));
 
-      transformState.current.x = baseX + panOffset.current.x;
-      transformState.current.y = baseY + panOffset.current.y;
-      transformState.current.rotY = (panOffset.current.x / 22) * 6.5;
-      transformState.current.rotX = -2.5 + (panOffset.current.y / 14) * 4.0;
+      transformState.current.x = Math.max(-28, Math.min(28, baseX + panOffset.current.x));
+      transformState.current.y = Math.max(-23, Math.min(23, baseY + panOffset.current.y));
+      transformState.current.rotY = -(panOffset.current.x / 16) * 11;
+      transformState.current.rotX = -2.0 + (panOffset.current.y / 10) * 6;
       applyTransform();
+    } else if (isZoomed && !isDragging && selectedTable && containerRef.current && e.pointerType !== 'touch') {
+      // Smooth 3D LHS / RHS mouse movement pivoted around the selected table
+      const rect = containerRef.current.getBoundingClientRect();
+      const rawX = (clientX - rect.left) / rect.width;
+      const rawY = (clientY - rect.top) / rect.height;
+      const nx = Math.max(0, Math.min(1, (rawX - 0.08) / 0.84));
+      const ny = Math.max(0, Math.min(1, (rawY - 0.08) / 0.84));
+
+      const { baseX, baseY } = getZoomedBase(selectedTable);
+
+      const hoverX = (0.5 - nx) * 26;
+      const hoverY = (0.5 - ny) * 16;
+      panOffset.current = { x: hoverX, y: hoverY };
+
+      gsap.to(transformState.current, {
+        x: Math.max(-28, Math.min(28, baseX + hoverX)),
+        y: Math.max(-23, Math.min(23, baseY + hoverY)),
+        rotY: (nx - 0.5) * 22,
+        rotX: -2.0 + (0.5 - ny) * 12,
+        scale: 2.35,
+        duration: 0.5,
+        ease: 'power2.out',
+        overwrite: 'auto',
+        onUpdate: applyTransform
+      });
     } else if (!isZoomed && containerRef.current) {
       // Smooth 3D mouse parallax in Floor Mode via GSAP
       const rect = containerRef.current.getBoundingClientRect();
@@ -1242,8 +1363,8 @@ const Continuous3DHallScene = ({
     setIsDragging(false);
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {}
-    if (!isZoomed && e.pointerType === 'touch') {
+    } catch { }
+    if (!isZoomed && !flyingToTable && !isZoomingOut && e.pointerType === 'touch') {
       gsap.to(transformState.current, {
         rotX: 0,
         rotY: 0,
@@ -1260,7 +1381,7 @@ const Continuous3DHallScene = ({
 
   const handlePointerLeave = () => {
     setIsDragging(false);
-    if (!isZoomed) {
+    if (!isZoomed && !flyingToTable && !isZoomingOut) {
       gsap.to(transformState.current, {
         rotX: 0,
         rotY: 0,
@@ -1312,18 +1433,16 @@ const Continuous3DHallScene = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
-      className={`rounded-[24px] sm:rounded-[28px] overflow-hidden border border-[#EADBCC] shadow-xs relative bg-[#1F1416] flex flex-col justify-between sm:min-h-[600px] select-none ${
-        isZoomed ? 'touch-none cursor-grab active:cursor-grabbing' : 'sm:touch-none'
-      }`}
+      className={`rounded-[24px] sm:rounded-[28px] overflow-hidden border border-[#EADBCC] shadow-xs relative bg-[#1F1416] flex flex-col justify-between sm:min-h-[600px] select-none ${isZoomed ? 'touch-none' : 'sm:touch-none'
+        }`}
     >
       {/* 3D Visual Stage: Responsive 16:9 uncropped stage on mobile, Full Edge-to-Edge Cover on desktop */}
       <div
         ref={stageRef}
-        className={`order-2 sm:order-none relative w-full overflow-hidden flex items-center justify-center sm:absolute sm:inset-0 transition-[aspect-ratio] duration-500 touch-none overscroll-contain ${
-          isZoomed || flyingToTable
+        className={`order-2 sm:order-none relative w-full overflow-hidden flex items-center justify-center sm:absolute sm:inset-0 transition-[aspect-ratio] duration-500 touch-none overscroll-contain ${isZoomed || flyingToTable
             ? 'aspect-[4/3] sm:aspect-auto'
             : 'aspect-[16/9] sm:aspect-auto'
-        }`}
+          }`}
       >
         {flyingToTable && (
           <div className="absolute top-3 sm:top-16 left-1/2 -translate-x-1/2 z-40 bg-black/90 backdrop-blur-md px-4 sm:px-5 py-2 sm:py-2.5 rounded-full border border-[#FABE24] shadow-[0_0_25px_rgba(250,190,36,0.7)] flex items-center gap-2 sm:gap-2.5 animate-in fade-in zoom-in-95 duration-200 pointer-events-none whitespace-nowrap">
@@ -1339,7 +1458,7 @@ const Continuous3DHallScene = ({
           style={{
             aspectRatio: '2048 / 1152',
             transformOrigin: '50% 50%',
-            transform: 'translate3d(0%, 0%, 0px) scale(1.08)'
+            transform: 'perspective(1100px) scale(1.08) rotateX(0deg) rotateY(0deg) translate3d(0%, 0%, 0px)'
           }}
         >
           {/* High-Resolution Full-Bleed Reference Image */}
@@ -1360,13 +1479,12 @@ const Continuous3DHallScene = ({
                 return (
                   <div
                     key={table.id}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 sm:w-16 sm:h-16 rounded-full bg-black/75 backdrop-blur-[2px] border border-white/20 flex flex-col items-center justify-center pointer-events-none shadow-lg transition-all duration-300 ${
-                      flyingToTable ? 'opacity-0 scale-90' : 'opacity-85 scale-100'
-                    }`}
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 sm:w-16 sm:h-16 rounded-full bg-black/75 backdrop-blur-[2px] border border-white/20 flex flex-col items-center justify-center pointer-events-none shadow-lg transition-all duration-300 ${flyingToTable ? 'opacity-0 scale-90' : 'opacity-85 scale-100'
+                      }`}
                     style={{ top: table.position.top, left: table.position.left }}
                   >
                     <span className="text-[7.5px] sm:text-[10px] font-bold text-white/60 uppercase leading-none">{table.id}</span>
-                    <span className="text-[6px] sm:text-[8.5px] text-[#FABE24] font-semibold leading-tight">Reserved</span>
+                    <span className="text-[6px] sm:text-[8.5px] text-[#FABE24] font-semibold leading-tight">Booked</span>
                   </div>
                 );
               }
@@ -1374,9 +1492,8 @@ const Continuous3DHallScene = ({
               return (
                 <div
                   key={table.id}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-300 ${
-                    flyingToTable ? 'opacity-0 pointer-events-none scale-90' : 'opacity-100 scale-100'
-                  }`}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-300 ${flyingToTable ? 'opacity-0 pointer-events-none scale-90' : 'opacity-100 scale-100'
+                    }`}
                   style={{ top: table.position.top, left: table.position.left }}
                   onMouseEnter={() => setHoveredTableId(table.id)}
                   onMouseLeave={() => setHoveredTableId(null)}
@@ -1456,11 +1573,10 @@ const Continuous3DHallScene = ({
                         e.stopPropagation();
                         onSelectChair(chair.seat);
                       }}
-                      className={`px-2 py-1 sm:px-3 sm:py-1.5 rounded-full flex items-center gap-1 sm:gap-1.5 shadow-2xl backdrop-blur-md transition-all duration-200 cursor-pointer hover:scale-115 active:scale-95 ${
-                        isSelected
+                      className={`px-2 py-1 sm:px-3 sm:py-1.5 rounded-full flex items-center gap-1 sm:gap-1.5 shadow-2xl backdrop-blur-md transition-all duration-200 cursor-pointer hover:scale-115 active:scale-95 ${isSelected
                           ? 'bg-[#4C1824] text-white border-2 border-[#FABE24] ring-4 ring-[#FABE24]/50 shadow-[0_0_25px_rgba(250,190,36,0.8)]'
                           : 'bg-black/90 hover:bg-black text-white border border-[#FABE24]/90 hover:border-[#FABE24] shadow-xl'
-                      }`}
+                        }`}
                       title={`Click to sit in Chair ${chair.seat} (3D POV)`}
                     >
                       <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-[#FABE24] animate-ping" />
@@ -1491,7 +1607,7 @@ const Continuous3DHallScene = ({
       <div className="hidden sm:block absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/50 pointer-events-none" />
 
       {/* Top Header: Controls & Status */}
-      <div 
+      <div
         className="order-1 sm:order-none relative z-20 px-3.5 py-3 sm:p-5 flex items-center justify-between flex-wrap gap-2 bg-[#1F1416] sm:bg-transparent border-b border-white/10 sm:border-b-0 no-drag"
         onPointerDown={(e) => e.stopPropagation()}
       >
@@ -1506,125 +1622,7 @@ const Continuous3DHallScene = ({
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-[#FABE24]" />
                 <span className="sm:hidden">{isOutdoor ? 'Back to Terrace' : 'Back to Hall'}</span>
-                <span className="hidden sm:inline">{isOutdoor ? '← Back to Terrace View' : '← Back to Full Hall View'}</span>
-              </button>
-
-              <span className="text-xs font-bold text-white bg-black/65 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/20 hidden sm:inline-block">
-                {selectedTable.name} • {selectedTable.capacity} Chairs ({selectedTable.type})
-              </span>
-            </div>
-
-            {/* Dedicated 360 Orbit & 3D Tilt Controls: Real LHS and RHS Exploration */}
-            <div className="flex items-center gap-1 sm:gap-1.5 bg-black/80 backdrop-blur-md px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full border border-white/20 text-white text-[11px] sm:text-xs">
-              <span className="text-[11px] text-white/70 mr-1 hidden lg:inline">360° View:</span>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  if (!selectedTable) return;
-                  const tx = parseFloat(selectedTable.position.left);
-                  const baseX = 50 - tx;
-                  panOffset.current.x = Math.min(22, panOffset.current.x + 6.5);
-                  gsap.to(transformState.current, {
-                    x: baseX + panOffset.current.x,
-                    rotY: (panOffset.current.x / 22) * 6.5,
-                    duration: 0.45,
-                    ease: 'power2.out',
-                    onUpdate: applyTransform
-                  });
-                }}
-                className="px-1.5 sm:px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-                title="Look Left (LHS View)"
-              >
-                <span className="sm:hidden">◀ Left</span>
-                <span className="hidden sm:inline">◀ Left (LHS)</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  if (!selectedTable) return;
-                  const tx = parseFloat(selectedTable.position.left);
-                  const baseX = 50 - tx;
-                  panOffset.current.x = Math.max(-22, panOffset.current.x - 6.5);
-                  gsap.to(transformState.current, {
-                    x: baseX + panOffset.current.x,
-                    rotY: (panOffset.current.x / 22) * 6.5,
-                    duration: 0.45,
-                    ease: 'power2.out',
-                    onUpdate: applyTransform
-                  });
-                }}
-                className="px-1.5 sm:px-2 py-0.5 rounded-md hover:bg-white/10 font-bold text-[#FABE24] cursor-pointer"
-                title="Look Right (RHS View)"
-              >
-                <span className="sm:hidden">Right ▶</span>
-                <span className="hidden sm:inline">(RHS) Right ▶</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  if (!selectedTable) return;
-                  const ty = parseFloat(selectedTable.position.top);
-                  const baseY = 50 - ty;
-                  panOffset.current.y = Math.min(14, panOffset.current.y + 4.5);
-                  gsap.to(transformState.current, {
-                    y: baseY + panOffset.current.y,
-                    rotX: -2.5 + (panOffset.current.y / 14) * 4.0,
-                    duration: 0.45,
-                    ease: 'power2.out',
-                    onUpdate: applyTransform
-                  });
-                }}
-                className="px-1.5 py-0.5 rounded-md hover:bg-white/10 font-bold text-white/90 cursor-pointer text-[10px]"
-                title="Look Up (Skyline & Palms)"
-              >
-                ▲
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  if (!selectedTable) return;
-                  const ty = parseFloat(selectedTable.position.top);
-                  const baseY = 50 - ty;
-                  panOffset.current.y = Math.max(-14, panOffset.current.y - 4.5);
-                  gsap.to(transformState.current, {
-                    y: baseY + panOffset.current.y,
-                    rotX: -2.5 + (panOffset.current.y / 14) * 4.0,
-                    duration: 0.45,
-                    ease: 'power2.out',
-                    onUpdate: applyTransform
-                  });
-                }}
-                className="px-1.5 py-0.5 rounded-md hover:bg-white/10 font-bold text-white/90 cursor-pointer text-[10px]"
-                title="Look Down (Table Surface)"
-              >
-                ▼
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  if (!selectedTable) return;
-                  const tx = parseFloat(selectedTable.position.left);
-                  const ty = parseFloat(selectedTable.position.top);
-                  panOffset.current = { x: 0, y: 0 };
-                  gsap.to(transformState.current, {
-                    x: 50 - tx,
-                    y: 50 - ty,
-                    rotX: -2.5,
-                    rotY: 0,
-                    duration: 0.5,
-                    ease: 'power2.out',
-                    onUpdate: applyTransform
-                  });
-                }}
-                className="p-1 rounded-md hover:bg-white/10 text-white/80 cursor-pointer"
-                title="Reset to Table Center"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-[#FABE24]" />
+                <span className="hidden sm:inline">{isOutdoor ? 'Back to Terrace View' : 'Back to Full Hall View'}</span>
               </button>
             </div>
           </>
@@ -1642,89 +1640,42 @@ const Continuous3DHallScene = ({
                   <button
                     type="button"
                     onClick={() => onToggleDiningPreference('Indoor Dining')}
-                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[10.5px] sm:text-[11px] font-semibold transition-all cursor-pointer ${
-                      !isOutdoor
+                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[10.5px] sm:text-[11px] font-semibold transition-all cursor-pointer ${!isOutdoor
                         ? 'bg-[#4C1824] text-white shadow-xs'
                         : 'text-white/70 hover:text-white'
-                    }`}
+                      }`}
                   >
                     Indoor Hall
                   </button>
                   <button
                     type="button"
                     onClick={() => onToggleDiningPreference('Outdoor Dining')}
-                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[10.5px] sm:text-[11px] font-semibold transition-all cursor-pointer ${
-                      isOutdoor
+                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[10.5px] sm:text-[11px] font-semibold transition-all cursor-pointer ${isOutdoor
                         ? 'bg-[#FABE24] text-[#2B181C] shadow-xs'
                         : 'text-white/70 hover:text-white'
-                    }`}
+                      }`}
                   >
                     Outdoor Terrace
                   </button>
                 </div>
               )}
-
-              <span className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white text-[11px] font-medium">
-                <span className="w-2 h-2 rounded-full bg-[#FABE24] animate-ping" />
-                <span>Click any table to zoom in & select chairs</span>
-              </span>
             </div>
-
-            <span className="text-white/80 text-xs bg-black/50 px-3.5 py-1.5 rounded-full backdrop-blur-md border border-white/10 hidden md:inline-block">
-              {tables.length} Tables Available (2, 4, or 6-seater)
-            </span>
           </>
         )}
       </div>
 
-      {/* Bottom Info Bar & Table Selector Pills */}
-      <div
-        className="order-3 sm:order-none relative z-20 px-3.5 py-3.5 sm:p-5 flex flex-col items-center gap-2.5 bg-[#1F1416] sm:bg-transparent border-t border-white/10 sm:border-t-0 no-drag"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        {/* Table Selector Pills */}
-        {!isZoomed && (
-          <div className="flex items-center justify-center flex-wrap gap-1.5 sm:gap-2">
-            {tables.map((table) => {
-              const isReserved = isTableReserved(table.id);
-              return (
-                <button
-                  key={table.id}
-                  type="button"
-                  disabled={isReserved}
-                  onClick={() => onSelectTable(table)}
-                  className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-semibold border backdrop-blur-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                    isReserved
-                      ? 'bg-black/40 text-white/40 border-white/10 cursor-not-allowed'
-                      : 'bg-black/75 hover:bg-black text-[#FABE24] hover:text-white border-[#FABE24]/50 hover:border-[#FABE24] hover:scale-105 shadow-md'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${isReserved ? 'bg-white/30' : 'bg-[#FABE24]'}`} />
-                  <span>{table.id} ({table.capacity}P)</span>
-                </button>
-              );
-            })}
+      {/* Bottom Info Bar (Zoomed Chair Selection Only) */}
+      {isZoomed && (
+        <div
+          className="order-3 sm:order-none relative z-20 px-3.5 py-3.5 sm:p-5 flex flex-col items-center gap-2.5 bg-[#1F1416] sm:bg-transparent border-t border-white/10 sm:border-t-0 no-drag"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="bg-black/60 sm:bg-black/80 backdrop-blur-md px-3.5 sm:px-6 py-2 rounded-2xl sm:rounded-full border border-white/15 sm:border-white/20 shadow-lg flex flex-wrap sm:flex-nowrap items-center justify-center text-center gap-2 sm:gap-6 text-[11px] sm:text-xs font-medium text-white w-full sm:w-auto">
+            <Sparkles className="w-3.5 h-3.5 text-[#FABE24] shrink-0" />
+            <span>Move mouse to explore 3D table view &bull; Click any chair above to sit in 3D POV</span>
           </div>
-        )}
-
-        <div className="bg-black/60 sm:bg-black/80 backdrop-blur-md px-3.5 sm:px-6 py-2 rounded-2xl sm:rounded-full border border-white/15 sm:border-white/20 shadow-lg flex flex-wrap sm:flex-nowrap items-center justify-center text-center gap-2 sm:gap-6 text-[11px] sm:text-xs font-medium text-white w-full sm:w-auto">
-          {isZoomed ? (
-            <>
-              <Sparkles className="w-3.5 h-3.5 text-[#FABE24] shrink-0" />
-              <span>Click any chair above to sit down & experience realistic 3D Diner POV (Drag to rotate 360°)</span>
-            </>
-          ) : (
-            <>
-              <span>{isOutdoor ? 'Click any table on the outdoor sky terrace to zoom in' : 'Click any table in the continuous 3D hall to zoom in'}</span>
-              <span className="text-white/30 hidden sm:inline">|</span>
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-white/25" />
-                <span>Reserved Tables (Dimmed)</span>
-              </div>
-            </>
-          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -1732,8 +1683,10 @@ const Continuous3DHallScene = ({
 
 export const BookTablePage = () => {
   const { currentUser, isAuthenticated } = useAuth();
-  const { bookings, addBooking } = useAppStore();
+  const { addBooking, rescheduleBooking } = useAppStore();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [rescheduleSource, setRescheduleSource] = useState(() => location.state?.rescheduleBooking || null);
 
   // Multi-step booking state (Persisted in sessionStorage so page refresh stays on current step!)
   const [currentStep, setCurrentStep] = useState(() => {
@@ -1748,13 +1701,24 @@ export const BookTablePage = () => {
   useEffect(() => {
     try {
       sessionStorage.setItem('lunar_booking_step', currentStep);
-    } catch {}
+    } catch { }
   }, [currentStep]);
 
   // Step 1 Form Data
   const [experience, setExperience] = useState('');
-  const [date, setDate] = useState('Tue, Nov 24, 2026');
+  const [date, setDate] = useState(() => {
+    const now = new Date();
+    const initial = now.getDay() === 1 ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) : now;
+    return initial.toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    });
+  });
   const [time, setTime] = useState('07:30 PM');
+  const [durationMinutes, setDurationMinutes] = useState(120);
+  const [durationInput, setDurationInput] = useState('2.00');
   const [diningPreference, setDiningPreference] = useState('Indoor Dining');
 
   // Step 2 Form Data (Seats & Table)
@@ -1769,7 +1733,7 @@ export const BookTablePage = () => {
   const [selectedTable, setSelectedTable] = useState('Table T05');
   const [selectedSeats, setSelectedSeats] = useState(['S1', 'S2']);
   const [agreeTerms, setAgreeTerms] = useState(true);
-  const [bookingRef, setBookingRef] = useState('LNR84279');
+  const [bookingRef, setBookingRef] = useState(() => generateBookingId());
   const [copiedRef, setCopiedRef] = useState(false);
   const [hoveredTableId, setHoveredTableId] = useState(null);
 
@@ -1789,6 +1753,9 @@ export const BookTablePage = () => {
 
   // 3D Chair POV and Collision states
   const [collisionWarning, setCollisionWarning] = useState(null);
+  const [serverBookedTables, setServerBookedTables] = useState([]);
+  const [availabilityLoading, setAvailabilityLoading] = useState(true);
+  const [availabilityError, setAvailabilityError] = useState('');
 
   // Active Tables list based on Indoor vs Outdoor Dining preference
   const activeTables = diningPreference === 'Outdoor Dining' ? outdoorTables : indoorTables;
@@ -1796,9 +1763,24 @@ export const BookTablePage = () => {
   // Current selected table object (Strictly 2, 4, 6 Seaters)
   const currentTableObj = activeTables.find((t) => t.id === selectedTableId) || activeTables[diningPreference === 'Outdoor Dining' ? 4 : 3];
 
+  const resolvePreviousDeposit = (src) => {
+    if (!src) return 0;
+    const explicit = Number(src.bookingDepositAmount || src.paidAmount || 0);
+    if (explicit > 0) return explicit;
+    const prevTableId = String(src.table || src.tableNo || '').replace(/^Table\s*/i, '').trim().toUpperCase();
+    const matchedTable = [...indoorTables, ...outdoorTables].find((t) => t.id === prevTableId);
+    if (matchedTable) return getTableBookingAmount(matchedTable.capacity);
+    const guestNum = parseInt(src.guestsCount || src.guests, 10) || 2;
+    if (guestNum <= 2) return 100;
+    if (guestNum <= 4) return 200;
+    return 500;
+  };
+
   // Dynamic capacity-based booking deposit (2-Seater: ₹100, 4-Seater: ₹200, 6-Seater: ₹500)
   const bookingAmount = getTableBookingAmount(currentTableObj?.capacity);
-  const payableNow = bookingAmount;
+  const previousPaidDeposit = rescheduleSource ? resolvePreviousDeposit(rescheduleSource) : 0;
+  const payableNow = rescheduleSource ? Math.max(0, bookingAmount - previousPaidDeposit) : bookingAmount;
+  const shouldSkipPayment = Boolean(rescheduleSource) && payableNow === 0;
 
   // Helper to switch dining preference and auto-pick appropriate default table
   const handleSelectDiningPreference = (pref) => {
@@ -1843,19 +1825,20 @@ export const BookTablePage = () => {
   // Dropdown open states
   const [experienceOpen, setExperienceOpen] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
-  const [timeOpen, setTimeOpen] = useState(false);
 
   // Confirmed booking state
   const [confirmedBooking, setConfirmedBooking] = useState(null);
 
-  const location = useLocation();
-
   // Reset booking flow to allow fresh reservation
   const resetBookingFlow = () => {
+    setRescheduleSource(null);
     setCurrentStep(1);
     setViewMode('floor');
     setIsTableSelected(false);
     setIsZoomedToTable(false);
+    setTime('07:30 PM');
+    setDurationMinutes(120);
+    setDurationInput('2.00');
     if (diningPreference === 'Outdoor Dining') {
       setSelectedTableId('T14');
       setSelectedTable('Table T14');
@@ -1870,11 +1853,11 @@ export const BookTablePage = () => {
     setPaymentError('');
     setIsProcessingPayment(false);
     setSpecialRequests('');
-    setBookingRef(`LNR${Math.floor(10000 + Math.random() * 90000)}`);
+    setBookingRef(generateBookingId());
     try {
       sessionStorage.removeItem('lunar_booking_step');
       sessionStorage.setItem('lunar_booking_step', '1');
-    } catch {}
+    } catch { }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1887,32 +1870,173 @@ export const BookTablePage = () => {
     return () => window.removeEventListener('lunar-reset-booking', handleReset);
   }, []);
 
-  // Reset when navigating with reset state
+  // Reset or populate Reschedule mode when navigating with state
   useEffect(() => {
     if (location.state?.reset) {
       resetBookingFlow();
+      return;
+    }
+    const src = location.state?.rescheduleBooking;
+    if (src) {
+      setRescheduleSource(src);
+      setCurrentStep(1);
+      setViewMode('floor');
+      setIsTableSelected(false);
+      setPaymentError('');
+      if (src.experience || src.service) {
+        setExperience(src.experience || src.service);
+      }
+      const isOut = (src.diningPreference || src.diningType || '').toLowerCase().includes('outdoor');
+      setDiningPreference(isOut ? 'Outdoor Dining' : 'Indoor Dining');
+      if (src.date) {
+        const parsed = new Date(src.date);
+        if (!Number.isNaN(parsed.getTime())) {
+          setDate(
+            parsed.toLocaleDateString('en-US', {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric'
+            })
+          );
+        }
+      }
+      if (src.time) setTime(formatPreferredTime(src.time));
+      if (src.durationMinutes) {
+        const existingDuration = Number(src.durationMinutes) || 120;
+        setDurationMinutes(existingDuration);
+        setDurationInput(formatDurationInput(existingDuration));
+      }
+      if (src.customerName) setGuestName(src.customerName.replace(/[^A-Za-z\s]/g, ''));
+      if (src.email) setGuestEmail(src.email);
+      if (src.contactNumber) {
+        setGuestPhone(String(src.contactNumber).replace(/^\+91\s*/, '').replace(/\D/g, '').slice(0, 10));
+      }
+      if (src.specialRequests) setSpecialRequests(String(src.specialRequests).slice(0, 40));
+      const tbl = String(src.table || src.tableNo || '').replace(/^Table\s*/i, '').trim().toUpperCase();
+      if (tbl) {
+        setSelectedTableId(tbl);
+        setSelectedTable(`Table ${tbl}`);
+      }
     }
   }, [location.state]);
 
-  // Collision Detection: Prevents double booking the same table for the same Date + Time slot
-  const isTableReserved = (tableId) => {
-    const storeReserved = bookings?.some(
-      (b) => (b.table === tableId || b.tableNo?.includes(tableId)) &&
-             b.date === date &&
-             b.time === time &&
-             b.status !== 'Cancelled'
-    );
-    // Demo reservations for demo collision prevention in action
-    if ((tableId === 'T02' || tableId === 'T13') && date === 'Tue, Nov 24, 2026' && time === '07:30 PM') {
-      return true;
+  const normalizeDateKey = (val) => {
+    if (!val) return '';
+    const raw = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const d = String(parsed.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
     }
-    return Boolean(storeReserved);
+    return raw.toLowerCase();
+  };
+
+  const normalizeTableKey = (val) => {
+    if (!val) return '';
+    const clean = String(val).replace(/^Table\s*/i, '').replace('-', '').trim().toUpperCase();
+    return /^\d+$/.test(clean) ? `T${clean.padStart(2, '0')}` : clean;
+  };
+
+  const selectedDateKey = normalizeDateKey(date);
+  const validDurationMinutes = parseDurationInput(durationInput);
+  const reservationHours = getReservationHours(selectedDateKey);
+  const preferredStartTimeError = getPreferredTimeError(selectedDateKey, parsePreferredTime(time));
+
+  useEffect(() => {
+    let isActive = true;
+    let requestInFlight = false;
+    const parsedTime = parsePreferredTime(time);
+    const parsedDuration = validDurationMinutes;
+
+    if (!selectedDateKey || preferredStartTimeError || parsedDuration === null) {
+      setServerBookedTables([]);
+      setAvailabilityLoading(false);
+      setAvailabilityError(parsedDuration === null
+        ? 'Enter the duration as hours.minutes (for example, 2.15 = 2 hr 15 min).'
+        : preferredStartTimeError || 'Choose a valid reservation date.');
+      return () => {
+        isActive = false;
+      };
+    }
+
+    const refreshAvailability = async () => {
+      if (requestInFlight || !selectedDateKey) return;
+      requestInFlight = true;
+      try {
+        const params = new URLSearchParams({
+          date: selectedDateKey,
+          time: parsedTime.time24,
+          durationMinutes: String(parsedDuration)
+        });
+        if (rescheduleSource?.id) params.set('excludeId', String(rescheduleSource.id));
+        const response = await apiClient.get(`/reservations/availability/?${params.toString()}`);
+        if (!isActive) return;
+        if (!response.ok || !Array.isArray(response.data?.bookedTables)) {
+          setAvailabilityError(response.error || 'Live table availability is unavailable. Please retry shortly.');
+          return;
+        }
+        setServerBookedTables(response.data.bookedTables.map(normalizeTableKey));
+        setAvailabilityError('');
+        setAvailabilityLoading(false);
+      } catch {
+        if (isActive) setAvailabilityError('Live table availability is unavailable. Please retry shortly.');
+      } finally {
+        requestInFlight = false;
+        if (isActive) setAvailabilityLoading(false);
+      }
+    };
+
+    setAvailabilityLoading(true);
+    setAvailabilityError('');
+    void refreshAvailability();
+    const intervalId = window.setInterval(refreshAvailability, 5000);
+    return () => {
+      isActive = false;
+      window.clearInterval(intervalId);
+    };
+  }, [selectedDateKey, time, durationInput, validDurationMinutes, preferredStartTimeError, rescheduleSource?.id]);
+
+  const [tableStatusOverrides, setTableStatusOverrides] = useState(readTableStatusOverrides);
+
+  useEffect(() => {
+    const syncOverrides = () => setTableStatusOverrides(readTableStatusOverrides());
+    const onStorageOverrides = (e) => {
+      if (!e.key || e.key === TABLE_STATUS_OVERRIDES_KEY) syncOverrides();
+    };
+    window.addEventListener('lunar-table-status-updated', syncOverrides);
+    window.addEventListener('storage', onStorageOverrides);
+    return () => {
+      window.removeEventListener('lunar-table-status-updated', syncOverrides);
+      window.removeEventListener('storage', onStorageOverrides);
+    };
+  }, []);
+
+  // Availability comes from the server, combined with live Cleaning/Available status overrides from Waiter/Reception/Manager.
+  const isTableReserved = (tableId) => {
+    const override = tableStatusOverrides[normalizeTableNumber(tableId)];
+    if (override === 'Available') return false;
+    if (override === 'Cleaning' || override === 'Occupied') return true;
+    return serverBookedTables.includes(normalizeTableKey(tableId));
   };
 
   // Table selection handler: Validates collision & opens dedicated 3D Table View
   const handleSelectTable = (table) => {
+    if (availabilityLoading || availabilityError) {
+      setCollisionWarning({
+        message: availabilityLoading
+          ? 'Checking live table availability. Please try again in a moment.'
+          : 'Live table availability is unavailable. Please retry before choosing a table.'
+      });
+      setTimeout(() => setCollisionWarning(null), 4500);
+      return;
+    }
     if (isTableReserved(table.id)) {
       setCollisionWarning({
+        message: '',
         tableName: table.name,
         time,
         date
@@ -1978,7 +2102,76 @@ export const BookTablePage = () => {
   };
 
   const handleDownloadPDF = () => {
-    window.print();
+    const doc = new jsPDF('p', 'mm', 'a4');
+    const refCode = confirmedBooking?.id || bookingRef || confirmedBooking?.bookingRef || 'BK-CONF';
+    const rawAmount = String(confirmedBooking?.amountPaid || `Rs. ${payableNow}`).replace(/₹/g, 'Rs. ');
+    const paymentMethodLabel = (confirmedBooking?.paymentMethod || 'Card').replace(
+      /^Credit\s*\/\s*Debit\s*Card(?:\s*\(Razorpay\))?$/i,
+      'Card'
+    );
+    const seatsLabel = selectedSeats.length > 0 ? [...selectedSeats].sort().join(', ') : 'S1, S2';
+    const diningAreaLabel = diningPreference === 'Outdoor Dining' ? 'Outdoor' : 'Indoor';
+
+    doc.setFillColor(91, 17, 35);
+    doc.rect(0, 0, 210, 32, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(17);
+    doc.text('LUNAR Fine Dining - Reservation Confirmed', 14, 14);
+    doc.setFontSize(10);
+    doc.text(`Booking Reference: ${refCode}   |   Table: ${currentTableObj.id} (${currentTableObj.type})`, 14, 23);
+
+    autoTable(doc, {
+      startY: 40,
+      head: [['Reservation Details', '']],
+      body: [
+        ['Experience', experience || 'Dinner Service'],
+        ['Date', String(date || '-')],
+        ['Time', String(time || '-')],
+        ['Duration', formatDuration(durationMinutes)],
+        ['Guests', `${selectedSeats.length || currentTableObj.capacity} People`],
+        ['Dining Area', diningAreaLabel],
+        ['Table', `${currentTableObj.name || currentTableObj.id} (${currentTableObj.id})`],
+        ['Selected Seats', seatsLabel]
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [91, 17, 35], fontSize: 10 },
+      styles: { fontSize: 9.5, cellPadding: 3 },
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 65 }
+      }
+    });
+
+    const nextY = (doc.lastAutoTable?.finalY || 120) + 10;
+    const guestRows = [
+      ['Full Name', guestName || 'Guest'],
+      ['Email Address', guestEmail || '-'],
+      ['Phone Number', guestPhone || '-'],
+      ['Payment Method', paymentMethodLabel],
+      ['Payment Amount', rawAmount],
+      ['Payment Status', 'Complete']
+    ];
+    if (confirmedBooking?.razorpayPaymentId) {
+      guestRows.push(['Transaction ID', confirmedBooking.razorpayPaymentId]);
+    }
+
+    autoTable(doc, {
+      startY: nextY,
+      head: [['Guest & Payment Information', '']],
+      body: guestRows,
+      theme: 'grid',
+      headStyles: { fillColor: [91, 17, 35], fontSize: 10 },
+      styles: { fontSize: 9.5, cellPadding: 3 },
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 65 }
+      }
+    });
+
+    const footerY = (doc.lastAutoTable?.finalY || 210) + 12;
+    doc.setTextColor(108, 90, 89);
+    doc.setFontSize(9);
+    doc.text('Thank you for reserving with Lunar. Please present this confirmation upon arrival.', 14, footerY);
+
+    doc.save(`lunar-reservation-${String(refCode).toLowerCase()}.pdf`);
   };
 
   // Categorized Experiences requested: Dining Experiences (7) & Events & Celebrations (4)
@@ -2043,9 +2236,15 @@ export const BookTablePage = () => {
   const allExperiences = experienceGroups.flatMap((group) => group.items);
   const currentExperienceObj = allExperiences.find((e) => e.title === experience) || null;
 
-  // Interactive Monthly Calendar State
-  const [calendarYear, setCalendarYear] = useState(2026);
-  const [calendarMonth, setCalendarMonth] = useState(10); // 10 = November (0-indexed)
+  // Interactive Monthly Calendar State (restricted to current & future dates)
+  const todayRef = new Date();
+  const todayStart = new Date(todayRef.getFullYear(), todayRef.getMonth(), todayRef.getDate());
+  const [calendarYear, setCalendarYear] = useState(todayStart.getFullYear());
+  const [calendarMonth, setCalendarMonth] = useState(todayStart.getMonth());
+
+  const isAtCurrentOrPastMonth =
+    calendarYear < todayStart.getFullYear() ||
+    (calendarYear === todayStart.getFullYear() && calendarMonth <= todayStart.getMonth());
 
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -2054,6 +2253,7 @@ export const BookTablePage = () => {
 
   const prevMonth = (e) => {
     e.stopPropagation();
+    if (isAtCurrentOrPastMonth) return;
     if (calendarMonth === 0) {
       setCalendarMonth(11);
       setCalendarYear((y) => y - 1);
@@ -2075,21 +2275,6 @@ export const BookTablePage = () => {
   const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
   const firstDayOfWeek = new Date(calendarYear, calendarMonth, 1).getDay(); // 0 = Sun, 1 = Mon...
 
-  // Operating Hours from 9:00 AM to 10:00 PM grouped by dining session
-  const timeSlots = {
-    morning: [
-      '09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM'
-    ],
-    afternoon: [
-      '12:00 PM', '12:30 PM', '01:00 PM', '01:30 PM', '02:00 PM',
-      '02:30 PM', '03:00 PM', '03:30 PM', '04:00 PM', '04:30 PM'
-    ],
-    evening: [
-      '05:00 PM', '05:30 PM', '06:00 PM', '06:30 PM', '07:00 PM',
-      '07:30 PM', '08:00 PM', '08:30 PM', '09:00 PM', '09:30 PM', '10:00 PM'
-    ]
-  };
-
   const guestOptions = ['1 Guest', '2 Guests', '4 Guests', '6 Guests', '8+ Guests'];
 
   const availableTables = [
@@ -2099,81 +2284,240 @@ export const BookTablePage = () => {
     { id: 'Table 11 - Private Alcove', name: 'Table 11 - Private Alcove', desc: 'Curated secluded setting for celebrations & dates', seats: '2-6 Guests' },
   ];
 
-  const finalizeConfirmedBooking = (
+  const finalizeConfirmedBooking = async (
     newRef,
     { paymentMethodLabel, paymentStatus, amountPaid, paidAmount, razorpayPaymentId = null, razorpayOrderId = null }
   ) => {
-    setBookingRef(newRef);
+    const selectedDurationMinutes = parseDurationInput(durationInput);
+    if (selectedDurationMinutes === null) {
+      setPaymentError('Enter the duration as hours.minutes (for example, 2.15 = 2 hr 15 min).');
+      setIsProcessingPayment(false);
+      return;
+    }
+    const unifiedId = rescheduleSource ? (rescheduleSource.id || rescheduleSource.bookingRef || newRef) : (newRef || generateBookingId());
+    setBookingRef(unifiedId);
 
     const bookingData = {
-      id: generateBookingId(),
-      bookingRef: newRef,
+      id: unifiedId,
+      bookingRef: unifiedId,
       userId: currentUser?.id || 'guest-' + Date.now(),
       customerName: guestName || 'Sophia Montgomery',
       email: guestEmail || 'customer@auramocha.com',
       contactNumber: guestPhone || '+1 (555) 392-8819',
       experience: experience || 'Dinner Service',
+      service: experience || 'Dinner Service',
       date,
-      time,
+      time: parsePreferredTime(time)?.label || time,
       diningPreference: diningPreference === 'Outdoor Dining' ? 'Outdoor Terrace' : 'Main Dining',
+      diningArea: currentTableObj.area,
       table: currentTableObj.id,
-      tableNo: currentTableObj.name,
+      tableNo: currentTableObj.id,
       tableDetails: {
         name: currentTableObj.name,
         capacity: `${currentTableObj.capacity} Seats`,
         area: currentTableObj.area,
         image: currentTableObj.image
       },
+      durationMinutes: selectedDurationMinutes,
       seats: [...selectedSeats].sort(),
       guests: `${selectedSeats.length || currentTableObj.capacity} People`,
       specialRequests: specialRequests || 'Fine dining table setup.',
       paymentMethod: paymentMethodLabel,
-      paymentStatus,
+      paymentStatus: 'Pending',
       amountPaid,
       paidAmount,
       bookingDepositAmount: bookingAmount,
-      razorpayPaymentId,
-      razorpayOrderId,
+      razorpayPaymentId: razorpayPaymentId || '',
+      razorpayOrderId: razorpayOrderId || '',
+      createdByPortal: 'Customer',
       createdAt: new Date().toISOString(),
-      status: 'Confirmed'
+      status: 'Pending'
     };
 
     try {
-      addBooking(bookingData);
+      if (rescheduleSource && rescheduleBooking) {
+        const res = await rescheduleBooking(
+          rescheduleSource.id,
+          {
+            date,
+            time: parsePreferredTime(time)?.label || time,
+            durationMinutes: selectedDurationMinutes,
+            table: currentTableObj.id,
+            tableNo: currentTableObj.id,
+            diningPreference: diningPreference === 'Outdoor Dining' ? 'Outdoor Terrace' : 'Main Dining',
+            diningArea: currentTableObj.area,
+            seats: [...selectedSeats].sort(),
+            guests: `${selectedSeats.length || currentTableObj.capacity} People`,
+            guestsCount: selectedSeats.length || currentTableObj.capacity,
+            paidAmount: Math.max(previousPaidDeposit, bookingAmount),
+            bookingDepositAmount: Math.max(previousPaidDeposit, bookingAmount),
+            status: 'Rescheduled'
+          },
+          'Customer',
+          { requirePersistence: true }
+        );
+        if (res && res.ok === false) {
+          setPaymentError(res.error || 'This table and time slot was just booked. Please select another table or time.');
+          setIsProcessingPayment(false);
+          return;
+        }
+        setServerBookedTables((current) => (
+          current.includes(normalizeTableKey(currentTableObj.id))
+            ? current
+            : [...current, normalizeTableKey(currentTableObj.id)]
+        ));
+        const savedBooking = res?.booking || { ...bookingData, id: rescheduleSource.id, bookingRef: rescheduleSource.id || rescheduleSource.bookingRef, status: 'Rescheduled' };
+        setBookingRef(savedBooking.id || rescheduleSource.id);
+        setConfirmedBooking(savedBooking);
+        setRescheduleSource(null);
+      } else {
+        const result = await addBooking(bookingData, { requirePersistence: true });
+        if (result && result.ok === false) {
+          setPaymentError(result.error || 'This table and time slot was just booked. Please select another table or time.');
+          setIsProcessingPayment(false);
+          return;
+        }
+        setServerBookedTables((current) => (
+          current.includes(normalizeTableKey(currentTableObj.id))
+            ? current
+            : [...current, normalizeTableKey(currentTableObj.id)]
+        ));
+        const savedBooking = result?.booking || bookingData;
+        setBookingRef(savedBooking.id || unifiedId);
+        setConfirmedBooking(savedBooking);
+      }
     } catch (err) {
-      console.warn('Booking stored locally:', err);
+      setPaymentError(err?.message || 'The reservation could not be confirmed. Please retry after checking table availability.');
+      setIsProcessingPayment(false);
+      return;
     }
-    setConfirmedBooking(bookingData);
     setIsProcessingPayment(false);
     setPaymentError('');
     window.scrollTo({ top: window.innerWidth < 640 ? 0 : 80, behavior: 'smooth' });
     setCurrentStep(5);
   };
 
+  const handleSkipPaymentReschedule = async () => {
+    if (!rescheduleSource || !rescheduleBooking) return;
+    const selectedDurationMinutes = parseDurationInput(durationInput);
+    if (selectedDurationMinutes === null) {
+      setPaymentError('Enter the duration as hours.minutes (for example, 2.15 = 2 hr 15 min).');
+      return;
+    }
+    setIsProcessingPayment(true);
+    setPaymentError('');
+    try {
+      const res = await rescheduleBooking(
+        rescheduleSource.id,
+        {
+          date,
+          time: parsePreferredTime(time)?.label || time,
+          durationMinutes: selectedDurationMinutes,
+          table: currentTableObj.id,
+          tableNo: currentTableObj.id,
+          diningPreference: diningPreference === 'Outdoor Dining' ? 'Outdoor Terrace' : 'Main Dining',
+          diningArea: currentTableObj.area,
+          seats: [...selectedSeats].sort(),
+          guests: `${selectedSeats.length || currentTableObj.capacity} People`,
+          guestsCount: selectedSeats.length || currentTableObj.capacity,
+          status: 'Rescheduled'
+        },
+        'Customer',
+        { requirePersistence: true }
+      );
+      if (res && res.ok === false) {
+        setPaymentError(res.error || 'This table and time is no longer available. Please choose another table or time.');
+        setIsProcessingPayment(false);
+        return;
+      }
+      setServerBookedTables((current) => (
+        current.includes(normalizeTableKey(currentTableObj.id))
+          ? current
+          : [...current, normalizeTableKey(currentTableObj.id)]
+      ));
+      setBookingRef(res?.booking?.id || rescheduleSource.id || rescheduleSource.bookingRef);
+      setConfirmedBooking(
+        res?.booking || {
+          ...rescheduleSource,
+          date,
+          time,
+          table: currentTableObj.id,
+          tableNo: currentTableObj.id,
+          seats: [...selectedSeats].sort(),
+          guests: `${selectedSeats.length || currentTableObj.capacity} People`,
+          status: 'Rescheduled',
+          amountPaid: `₹${previousPaidDeposit}`,
+          paidAmount: previousPaidDeposit
+        }
+      );
+      setRescheduleSource(null);
+      window.scrollTo({ top: window.innerWidth < 640 ? 0 : 80, behavior: 'smooth' });
+      setCurrentStep(5);
+    } catch (error) {
+      setPaymentError(error?.message || 'The reservation could not be rescheduled. Please retry.');
+      setIsProcessingPayment(false);
+      return;
+    }
+    setIsProcessingPayment(false);
+  };
+
   const handleConfirmReservation = async (e) => {
     if (e) e.preventDefault();
+    if (validDurationMinutes === null) {
+      setPaymentError('Enter the duration as hours.minutes (for example, 2.15 = 2 hr 15 min).');
+      return;
+    }
+    if (preferredStartTimeError) {
+      setPaymentError(preferredStartTimeError);
+      return;
+    }
+    if (availabilityLoading || availabilityError) {
+      setPaymentError('Live table availability could not be confirmed. Please wait for it to reconnect and retry.');
+      return;
+    }
+    if (isTableReserved(selectedTableId)) {
+      setPaymentError('This table is no longer available for the selected time and duration. Please select another table.');
+      return;
+    }
     if (!agreeTerms) {
       setPaymentError("Please agree to Lunar's reservation policies and terms to continue.");
       return;
     }
 
-    setPaymentError('');
-    const newRef = 'LNR' + Math.floor(10000 + Math.random() * 90000);
-
-    const razorpayKey = import.meta.env.VITE_RAZORPAY_KEY_ID?.trim();
-    if (!razorpayKey) {
-      setPaymentError(
-        'Razorpay payment gateway key (VITE_RAZORPAY_KEY_ID) is not configured in frontend/.env. Please add your Razorpay Key ID to process payment — reservation was not confirmed.'
-      );
-      return;
+    if (paymentMethod === 'card') {
+      const digits = cardNumber.replace(/\D/g, '');
+      if (!cardName.trim() || digits.length < 12 || cardCvv.trim().length < 3) {
+        setPaymentError('Please enter valid cardholder name, card number, and CVV to continue.');
+        return;
+      }
     }
+
+    setPaymentError('');
+    const newRef = rescheduleSource ? (rescheduleSource.id || rescheduleSource.bookingRef || generateBookingId()) : generateBookingId();
 
     const paymentMethodLabel =
       paymentMethod === 'upi'
-        ? 'UPI / QR Code (Razorpay)'
+        ? 'UPI / QR Code'
         : paymentMethod === 'netbanking'
-        ? `Net Banking - ${selectedBank} (Razorpay)`
-        : 'Credit / Debit Card (Razorpay)';
+          ? `Net Banking - ${selectedBank}`
+          : 'Card';
+
+    const razorpayKey = import.meta.env.VITE_RAZORPAY_KEY_ID?.trim();
+    if (!razorpayKey) {
+      setIsProcessingPayment(true);
+      const demoPaymentId = `PAY_${Date.now().toString(36).toUpperCase()}`;
+      setTimeout(() => {
+        finalizeConfirmedBooking(newRef, {
+          paymentMethodLabel,
+          paymentStatus: `Paid (₹${payableNow})`,
+          amountPaid: `₹${payableNow}`,
+          paidAmount: payableNow,
+          razorpayPaymentId: demoPaymentId,
+          razorpayOrderId: `ORD_${newRef}`
+        });
+      }, 650);
+      return;
+    }
 
     setIsProcessingPayment(true);
 
@@ -2186,7 +2530,7 @@ export const BookTablePage = () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            amount: bookingAmount * 100,
+            amount: payableNow * 100,
             currency: 'INR',
             receipt: newRef,
             tableId: currentTableObj.id,
@@ -2298,22 +2642,21 @@ export const BookTablePage = () => {
     <div className="w-full bg-[#FAF7F2] text-[#33151C] font-['Hanken_Grotesk'] font-hanken min-h-screen flex flex-col justify-between">
       {/* Main Content Area */}
       <div className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-        
+
         {/* ========================================================
             1. Stepper Progress Bar matching Reference Design
             5 Steps: 1. Reservation Details | 2. Select Seats | 3. Your Details | 4. Payment | 5. Confirmation
            ======================================================== */}
         <div className="max-w-4xl mx-auto mb-8 sm:mb-10">
           <div className="flex items-center justify-between relative">
-            
+
             {/* Step 1: Reservation Details */}
             <div className="flex flex-col items-center relative z-10">
-              <div 
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${
-                  currentStep >= 1
+              <div
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${currentStep >= 1
                     ? 'bg-[#4C1824] text-white shadow-sm'
                     : 'bg-white border border-[#D1C0B4] text-[#8A6B63]'
-                }`}
+                  }`}
               >
                 {currentStep > 1 ? (
                   <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
@@ -2321,9 +2664,8 @@ export const BookTablePage = () => {
                   1
                 )}
               </div>
-              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${
-                currentStep === 1 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
-              }`}>
+              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${currentStep === 1 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
+                }`}>
                 Reservation Details
               </span>
             </div>
@@ -2333,12 +2675,11 @@ export const BookTablePage = () => {
 
             {/* Step 2: Select Seats */}
             <div className="flex flex-col items-center relative z-10">
-              <div 
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${
-                  currentStep >= 2
+              <div
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${currentStep >= 2
                     ? 'bg-[#4C1824] text-white shadow-sm'
                     : 'bg-white border border-[#D1C0B4] text-[#8A6B63]'
-                }`}
+                  }`}
               >
                 {currentStep > 2 ? (
                   <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
@@ -2346,9 +2687,8 @@ export const BookTablePage = () => {
                   2
                 )}
               </div>
-              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${
-                currentStep === 2 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
-              }`}>
+              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${currentStep === 2 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
+                }`}>
                 Select Seats
               </span>
             </div>
@@ -2358,12 +2698,11 @@ export const BookTablePage = () => {
 
             {/* Step 3: Your Details */}
             <div className="flex flex-col items-center relative z-10">
-              <div 
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${
-                  currentStep >= 3
+              <div
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${currentStep >= 3
                     ? 'bg-[#4C1824] text-white shadow-sm'
                     : 'bg-white border border-[#D1C0B4] text-[#8A6B63]'
-                }`}
+                  }`}
               >
                 {currentStep > 3 ? (
                   <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
@@ -2371,9 +2710,8 @@ export const BookTablePage = () => {
                   3
                 )}
               </div>
-              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${
-                currentStep === 3 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
-              }`}>
+              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${currentStep === 3 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
+                }`}>
                 Your Details
               </span>
             </div>
@@ -2383,12 +2721,11 @@ export const BookTablePage = () => {
 
             {/* Step 4: Payment */}
             <div className="flex flex-col items-center relative z-10">
-              <div 
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${
-                  currentStep >= 4
+              <div
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${currentStep >= 4
                     ? 'bg-[#4C1824] text-white shadow-sm'
                     : 'bg-white border border-[#D1C0B4] text-[#8A6B63]'
-                }`}
+                  }`}
               >
                 {currentStep > 4 ? (
                   <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
@@ -2396,9 +2733,8 @@ export const BookTablePage = () => {
                   4
                 )}
               </div>
-              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${
-                currentStep === 4 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
-              }`}>
+              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${currentStep === 4 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
+                }`}>
                 Payment
               </span>
             </div>
@@ -2408,18 +2744,16 @@ export const BookTablePage = () => {
 
             {/* Step 5: Confirmation */}
             <div className="flex flex-col items-center relative z-10">
-              <div 
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${
-                  currentStep === 5
+              <div
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-[13px] font-semibold transition-all duration-300 ${currentStep === 5
                     ? 'bg-[#4C1824] text-white shadow-sm'
                     : 'bg-white border border-[#D1C0B4] text-[#8A6B63]'
-                }`}
+                  }`}
               >
                 5
               </div>
-              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${
-                currentStep === 5 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
-              }`}>
+              <span className={`text-[10px] sm:text-[12.5px] mt-2 font-medium transition-colors text-center ${currentStep === 5 ? 'text-[#2B181C] font-bold' : 'text-[#8A6B63]'
+                }`}>
                 Confirmation
               </span>
             </div>
@@ -2435,11 +2769,18 @@ export const BookTablePage = () => {
             {currentStep === 1 && (
               <>
                 <div className="w-12 h-1 bg-[#FABE24] rounded-full mx-auto mb-4" />
+                {rescheduleSource && (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#FDF2F4] border border-[#EADBCC] text-[#5B1123] text-xs font-bold mb-3">
+                    Reschedule Reservation &bull; {rescheduleSource.id}
+                  </span>
+                )}
                 <h1 className="font-hanken text-3xl sm:text-4xl md:text-[42px] font-bold text-[#4C1824] tracking-tight leading-tight mb-3">
-                  Plan Your Visit
+                  {rescheduleSource ? 'Reschedule Your Visit' : 'Plan Your Visit'}
                 </h1>
                 <p className="text-sm sm:text-base text-[#7A5B53] font-normal leading-relaxed">
-                  Let us know when you'd like to dine and we'll show you the best available tables.
+                  {rescheduleSource
+                    ? 'Update your preferred date, time, or table. Your previous booking deposit will be adjusted automatically.'
+                    : "Let us know when you'd like to dine and we'll show you the best available tables."}
                 </p>
               </>
             )}
@@ -2492,10 +2833,10 @@ export const BookTablePage = () => {
         {currentStep === 1 && (
           <div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-8 items-stretch">
-              
+
               {/* LHS CARD: Reservation Details (col-span-7) */}
               <div className="lg:col-span-7 bg-white rounded-[26px] sm:rounded-[28px] border border-[#EADBCC] p-6 sm:p-8 shadow-xs flex flex-col justify-between h-full">
-                
+
                 {/* Header Row */}
                 <div className="flex items-center gap-3 mb-6 sm:mb-7">
                   <div className="w-8 h-8 rounded-lg bg-[#FAF5EE] flex items-center justify-center text-[#4C1824] border border-[#EADBCC]">
@@ -2511,18 +2852,16 @@ export const BookTablePage = () => {
                   <label className="block text-xs sm:text-[13px] font-semibold text-[#2B181C] mb-2">
                     Selected Experience
                   </label>
-                  
+
                   {/* Select Trigger */}
                   <button
                     type="button"
                     onClick={() => {
                       setExperienceOpen(!experienceOpen);
                       setDateOpen(false);
-                      setTimeOpen(false);
                     }}
-                    className={`w-full bg-[#FAF5EE] hover:bg-[#F5ECE2] border rounded-2xl px-4 py-3.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
-                      experience ? 'border-[#EADBCC]' : 'border-[#C8A095] ring-2 ring-[#4C1824]/10'
-                    }`}
+                    className={`w-full bg-[#FAF5EE] hover:bg-[#F5ECE2] border rounded-2xl px-4 py-3.5 flex items-center justify-between text-left transition-colors cursor-pointer ${experience ? 'border-[#EADBCC]' : 'border-[#C8A095] ring-2 ring-[#4C1824]/10'
+                      }`}
                   >
                     <div className="flex items-center gap-2.5">
                       <UtensilsCrossed className="w-4 h-4 text-[#4C1824]" />
@@ -2537,11 +2876,11 @@ export const BookTablePage = () => {
                   {experienceOpen && (
                     <>
                       {/* Transparent backdrop to close dropdown on outside click */}
-                      <div 
-                        className="fixed inset-0 z-30" 
-                        onClick={() => setExperienceOpen(false)} 
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setExperienceOpen(false)}
                       />
-                      
+
                       <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl border border-[#EADBCC] shadow-2xl z-40 py-2.5 max-h-[420px] overflow-y-auto animate-in fade-in slide-in-from-top-2 duration-200 divide-y divide-[#F0E5D8]">
                         {experienceGroups.map((group, groupIdx) => (
                           <div key={group.category} className={groupIdx > 0 ? 'pt-3 mt-1' : ''}>
@@ -2567,18 +2906,16 @@ export const BookTablePage = () => {
                                       setExperience(exp.title);
                                       setExperienceOpen(false);
                                     }}
-                                    className={`w-full px-4 py-2.5 text-left flex items-start gap-2.5 hover:bg-[#FAF5EE] transition-colors cursor-pointer group ${
-                                      isSelected ? 'bg-[#FAF5EE]' : ''
-                                    }`}
+                                    className={`w-full px-4 py-2.5 text-left flex items-start gap-2.5 hover:bg-[#FAF5EE] transition-colors cursor-pointer group ${isSelected ? 'bg-[#FAF5EE]' : ''
+                                      }`}
                                   >
                                     <span className="font-mono text-xs font-bold text-[#8A6B63] mt-0.5 w-4 flex-shrink-0">
                                       {itemIdx + 1}.
                                     </span>
                                     <div className="flex-1 min-w-0">
                                       <div className="flex items-center justify-between">
-                                        <span className={`text-sm font-semibold transition-colors ${
-                                          isSelected ? 'text-[#4C1824]' : 'text-[#2B181C] group-hover:text-[#4C1824]'
-                                        }`}>
+                                        <span className={`text-sm font-semibold transition-colors ${isSelected ? 'text-[#4C1824]' : 'text-[#2B181C] group-hover:text-[#4C1824]'
+                                          }`}>
                                           {exp.title}
                                         </span>
                                         {isSelected && (
@@ -2608,8 +2945,8 @@ export const BookTablePage = () => {
                 </div>
 
                 {/* Field 2 & 3: Side by Side (Reservation Date & Preferred Time) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-                  
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+
                   {/* Reservation Date */}
                   <div className="relative">
                     <label className="block text-xs sm:text-[13px] font-semibold text-[#2B181C] mb-2">
@@ -2620,7 +2957,6 @@ export const BookTablePage = () => {
                       onClick={() => {
                         setDateOpen(!dateOpen);
                         setExperienceOpen(false);
-                        setTimeOpen(false);
                       }}
                       className="w-full bg-[#FAF5EE] hover:bg-[#F5ECE2] border border-[#EADBCC] rounded-2xl px-4 py-3.5 flex items-center justify-between text-left transition-colors cursor-pointer"
                     >
@@ -2638,18 +2974,22 @@ export const BookTablePage = () => {
                       <>
                         <div className="fixed inset-0 z-30" onClick={() => setDateOpen(false)} />
                         <div className="absolute top-full left-0 mt-2 bg-white rounded-3xl border border-[#EADBCC] shadow-2xl z-40 p-4 sm:p-5 w-[320px] sm:w-[350px] animate-in fade-in slide-in-from-top-2 duration-200">
-                          
+
                           {/* Month & Year Navigation Header */}
                           <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b border-[#F0E5D8]">
                             <button
                               type="button"
                               onClick={prevMonth}
-                              className="w-8 h-8 rounded-full bg-[#FAF5EE] hover:bg-[#F2E8DC] flex items-center justify-center text-[#4C1824] transition-colors cursor-pointer"
+                              disabled={isAtCurrentOrPastMonth}
+                              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${isAtCurrentOrPastMonth
+                                  ? 'bg-[#FAF5EE]/50 text-[#7A5B53]/40 cursor-not-allowed'
+                                  : 'bg-[#FAF5EE] hover:bg-[#F2E8DC] text-[#4C1824] cursor-pointer'
+                                }`}
                               aria-label="Previous Month"
                             >
                               <ChevronLeft className="w-4 h-4" />
                             </button>
-                            
+
                             <div className="text-center">
                               <span className="font-hanken font-bold text-sm sm:text-base text-[#2B181C]">
                                 {monthNames[calendarMonth]} {calendarYear}
@@ -2669,11 +3009,10 @@ export const BookTablePage = () => {
                           {/* Weekdays Header */}
                           <div className="grid grid-cols-7 gap-1 text-center mb-2">
                             {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((dName, idx) => (
-                              <div 
-                                key={dName} 
-                                className={`text-[11px] font-bold py-1 ${
-                                  idx === 1 ? 'text-[#C94A4A]' : 'text-[#8A6B63]'
-                                }`}
+                              <div
+                                key={dName}
+                                className={`text-[11px] font-bold py-1 ${idx === 1 ? 'text-[#C94A4A]' : 'text-[#8A6B63]'
+                                  }`}
                               >
                                 {dName}
                               </div>
@@ -2693,7 +3032,8 @@ export const BookTablePage = () => {
                               const cellDate = new Date(calendarYear, calendarMonth, dayNumber);
                               const dayOfWeek = cellDate.getDay();
                               const isMonday = dayOfWeek === 1;
-                              
+                              const isPastDate = cellDate < todayStart;
+
                               const dateString = cellDate.toLocaleDateString('en-US', {
                                 weekday: 'short',
                                 month: 'short',
@@ -2715,6 +3055,20 @@ export const BookTablePage = () => {
                                 );
                               }
 
+                              if (isPastDate) {
+                                return (
+                                  <button
+                                    key={dayNumber}
+                                    type="button"
+                                    disabled
+                                    title="Past dates cannot be selected"
+                                    className="h-9 w-9 mx-auto rounded-full flex items-center justify-center text-xs font-medium text-[#C2B7B4]/70 bg-[#FAF5EE]/40 cursor-not-allowed select-none"
+                                  >
+                                    {dayNumber}
+                                  </button>
+                                );
+                              }
+
                               return (
                                 <button
                                   key={dayNumber}
@@ -2723,11 +3077,10 @@ export const BookTablePage = () => {
                                     setDate(dateString);
                                     setDateOpen(false);
                                   }}
-                                  className={`h-9 w-9 mx-auto rounded-full flex items-center justify-center text-xs font-semibold transition-all cursor-pointer ${
-                                    isSelected
+                                  className={`h-9 w-9 mx-auto rounded-full flex items-center justify-center text-xs font-semibold transition-all cursor-pointer ${isSelected
                                       ? 'bg-[#4C1824] text-white shadow-md scale-105 font-bold'
                                       : 'text-[#2B181C] hover:bg-[#FAF5EE] hover:text-[#4C1824] hover:border hover:border-[#EADBCC]'
-                                  }`}
+                                    }`}
                                 >
                                   {dayNumber}
                                 </button>
@@ -2767,137 +3120,89 @@ export const BookTablePage = () => {
                     )}
                   </div>
 
-                  {/* Preferred Time: 9:00 AM to 10:00 PM */}
-                  <div className="relative">
-                    <label className="block text-xs sm:text-[13px] font-semibold text-[#2B181C] mb-2">
+                  {/* Preferred Time: customers type a time rather than using a clock picker */}
+                  <div>
+                    <label htmlFor="reservation-start-time" className="block text-xs sm:text-[13px] font-semibold text-[#2B181C] mb-2">
                       Preferred Time
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTimeOpen(!timeOpen);
-                        setExperienceOpen(false);
-                        setDateOpen(false);
-                      }}
-                      className="w-full bg-[#FAF5EE] hover:bg-[#F5ECE2] border border-[#EADBCC] rounded-2xl px-4 py-3.5 flex items-center justify-between text-left transition-colors cursor-pointer"
+                    <div className="bg-[#FAF5EE] hover:bg-[#F5ECE2] border border-[#EADBCC] rounded-2xl px-4 py-3.5 flex items-center gap-2.5 transition-colors">
+                      <input
+                        id="reservation-start-time"
+                        type="text"
+                        inputMode="text"
+                        autoComplete="off"
+                        placeholder="e.g. 05:12 PM"
+                        value={time}
+                        onChange={(event) => {
+                          setTime(event.target.value);
+                        }}
+                        onBlur={(event) => {
+                          const parsed = parsePreferredTime(event.target.value);
+                          if (parsed) setTime(parsed.label);
+                        }}
+                        aria-describedby="reservation-start-time-help"
+                        className="w-full bg-transparent text-xs sm:text-[13px] font-medium text-[#2B181C] focus:outline-none"
+                      />
+                    </div>
+                    <p
+                      id="reservation-start-time-help"
+                      aria-live="polite"
+                      className={`text-[11px] mt-1.5 ${preferredStartTimeError ? 'text-red-700 font-medium' : 'text-[#7A5B53]'}`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <Clock className="w-4 h-4 text-[#4C1824]" />
-                        <span className="text-xs sm:text-[13px] font-medium text-[#2B181C]">
-                          {time}
-                        </span>
-                      </div>
-                      <ChevronDown className={`w-4 h-4 text-[#7A5B53] transition-transform duration-200 ${timeOpen ? 'rotate-180' : ''}`} />
-                    </button>
+                      {preferredStartTimeError || (reservationHours?.closed
+                        ? 'Reservations are unavailable on Mondays.'
+                        : reservationHours
+                          ? `Start times for ${reservationHours.dayLabel}: ${reservationHours.openingLabel} through ${reservationHours.closingLabel}.`
+                          : 'Choose a reservation date to see available start times.')}
+                    </p>
+                  </div>
 
-                    {/* Grouped Operating Hours Time Picker Popdown */}
-                    {timeOpen && (
-                      <>
-                        <div className="fixed inset-0 z-30" onClick={() => setTimeOpen(false)} />
-                        <div className="absolute top-full left-0 sm:left-auto sm:right-0 mt-2 bg-white rounded-3xl border border-[#EADBCC] shadow-2xl z-40 p-4 w-[320px] sm:w-[360px] animate-in fade-in slide-in-from-top-2 duration-200">
-                          
-                          {/* Header with operating hours info */}
-                          <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-[#F0E5D8]">
-                            <div>
-                              <span className="font-hanken font-bold text-xs uppercase tracking-wider text-[#4C1824] block">
-                                Operating Hours
-                              </span>
-                              <span className="text-[11px] text-[#7A5B53]">
-                                9:00 AM – 10:00 PM Daily (Tue–Sun)
-                              </span>
-                            </div>
-                            <span className="bg-[#FAF5EE] text-[#4C1824] text-[11px] font-bold px-2.5 py-1 rounded-full border border-[#EADBCC]">
-                              {time}
-                            </span>
-                          </div>
-
-                          <div className="max-h-[340px] overflow-y-auto pr-1 space-y-3.5">
-                            
-                            {/* 1. Morning (09:00 AM - 11:30 AM) */}
-                            <div>
-                              <div className="flex items-center gap-1.5 text-xs font-bold text-[#4C1824] mb-2">
-                                <Sun className="w-3.5 h-3.5 text-[#FABE24]" />
-                                <span>Morning (09:00 AM – 11:30 AM)</span>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                {timeSlots.morning.map((t) => (
-                                  <button
-                                    key={t}
-                                    type="button"
-                                    onClick={() => {
-                                      setTime(t);
-                                      setTimeOpen(false);
-                                    }}
-                                    className={`py-2 px-1 text-center rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                                      time === t
-                                        ? 'bg-[#4C1824] text-white shadow-sm font-bold'
-                                        : 'bg-[#FAF5EE] text-[#2B181C] hover:bg-[#F2E8DC] border border-[#EADBCC]'
-                                    }`}
-                                  >
-                                    {t}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* 2. Afternoon / Lunch (12:00 PM - 04:30 PM) */}
-                            <div className="pt-2 border-t border-[#F0E5D8]">
-                              <div className="flex items-center gap-1.5 text-xs font-bold text-[#4C1824] mb-2">
-                                <Sun className="w-3.5 h-3.5 text-[#E68A00]" />
-                                <span>Afternoon (12:00 PM – 04:30 PM)</span>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                {timeSlots.afternoon.map((t) => (
-                                  <button
-                                    key={t}
-                                    type="button"
-                                    onClick={() => {
-                                      setTime(t);
-                                      setTimeOpen(false);
-                                    }}
-                                    className={`py-2 px-1 text-center rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                                      time === t
-                                        ? 'bg-[#4C1824] text-white shadow-sm font-bold'
-                                        : 'bg-[#FAF5EE] text-[#2B181C] hover:bg-[#F2E8DC] border border-[#EADBCC]'
-                                    }`}
-                                  >
-                                    {t}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* 3. Evening & Dinner (05:00 PM - 10:00 PM) */}
-                            <div className="pt-2 border-t border-[#F0E5D8]">
-                              <div className="flex items-center gap-1.5 text-xs font-bold text-[#4C1824] mb-2">
-                                <Moon className="w-3.5 h-3.5 text-[#4C1824]" />
-                                <span>Evening & Dinner (05:00 PM – 10:00 PM)</span>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                {timeSlots.evening.map((t) => (
-                                  <button
-                                    key={t}
-                                    type="button"
-                                    onClick={() => {
-                                      setTime(t);
-                                      setTimeOpen(false);
-                                    }}
-                                    className={`py-2 px-1 text-center rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                                      time === t
-                                        ? 'bg-[#4C1824] text-white shadow-sm font-bold'
-                                        : 'bg-[#FAF5EE] text-[#2B181C] hover:bg-[#F2E8DC] border border-[#EADBCC]'
-                                    }`}
-                                  >
-                                    {t}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                          </div>
-
-                        </div>
-                      </>
+                  {/* Flexible booking duration */}
+                  <div>
+                    <label htmlFor="reservation-duration" className="block text-xs sm:text-[13px] font-semibold text-[#2B181C] mb-2">
+                      Booking Duration
+                    </label>
+                    <div className="bg-[#FAF5EE] hover:bg-[#F5ECE2] border border-[#EADBCC] rounded-2xl px-4 py-3.5 flex items-center gap-2.5 transition-colors">
+                      <Clock className="w-4 h-4 text-[#4C1824] shrink-0" />
+                      <input
+                        id="reservation-duration"
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder="2.15"
+                        value={durationInput}
+                        onChange={(event) => {
+                          const nextValue = event.target.value;
+                          setDurationInput(nextValue);
+                          const parsed = parseDurationInput(nextValue);
+                          if (parsed !== null) setDurationMinutes(parsed);
+                        }}
+                        onBlur={(event) => {
+                          const parsed = parseDurationInput(event.target.value);
+                          if (parsed !== null) {
+                            setDurationInput(formatDurationInput(parsed));
+                            setDurationMinutes(parsed);
+                          }
+                        }}
+                        aria-describedby="reservation-duration-help"
+                        aria-invalid={validDurationMinutes === null}
+                        className="w-full bg-transparent text-xs sm:text-[13px] font-medium text-[#2B181C] focus:outline-none"
+                      />
+                      <span className="text-xs text-[#7A5B53] shrink-0">hrs:min</span>
+                    </div>
+                    <p id="reservation-duration-help" className={`text-[11px] mt-1.5 ${validDurationMinutes === null ? 'text-red-700' : 'text-[#7A5B53]'}`}>
+                      {validDurationMinutes === null
+                        ? 'Enter hours.minutes (2.15 = 2 hr 15 min; minutes must be 00 to 59).'
+                        : timeToMinutes(time) === null
+                          ? `Selected: ${formatDuration(validDurationMinutes)}`
+                          : `Selected: ${formatDuration(validDurationMinutes)} - Ends at ${formatReservationEnd(time, validDurationMinutes)}`}
+                    </p>
+                    {availabilityLoading ? (
+                      <p role="status" className="text-[11px] text-[#7A5B53] mt-1">Checking live table availability…</p>
+                    ) : availabilityError ? (
+                      <p role="alert" className="text-[11px] font-semibold text-red-700 mt-1">{availabilityError}</p>
+                    ) : (
+                      <p className="text-[11px] text-emerald-700 mt-1">Table availability updates automatically.</p>
                     )}
                   </div>
 
@@ -2918,16 +3223,15 @@ export const BookTablePage = () => {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    
+
                     {/* Option 1: Indoor Dining */}
                     <button
                       type="button"
                       onClick={() => handleSelectDiningPreference('Indoor Dining')}
-                      className={`rounded-2xl p-4 sm:p-5 text-center flex flex-col items-center justify-center transition-all cursor-pointer border ${
-                        diningPreference === 'Indoor Dining'
+                      className={`rounded-2xl p-4 sm:p-5 text-center flex flex-col items-center justify-center transition-all cursor-pointer border ${diningPreference === 'Indoor Dining'
                           ? 'bg-[#FAF6F0] border-[#C8A095] ring-2 ring-[#4C1824]/20 shadow-xs'
                           : 'bg-[#FAF6F0]/60 border-[#EADBCC] hover:bg-[#FAF6F0]'
-                      }`}
+                        }`}
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-6 h-6 text-[#4C1824] mb-2.5">
                         <path d="M3 9h18v2H3z" />
@@ -2947,11 +3251,10 @@ export const BookTablePage = () => {
                     <button
                       type="button"
                       onClick={() => handleSelectDiningPreference('Outdoor Dining')}
-                      className={`rounded-2xl p-4 sm:p-5 text-center flex flex-col items-center justify-center transition-all cursor-pointer border ${
-                        diningPreference === 'Outdoor Dining'
+                      className={`rounded-2xl p-4 sm:p-5 text-center flex flex-col items-center justify-center transition-all cursor-pointer border ${diningPreference === 'Outdoor Dining'
                           ? 'bg-[#FAF6F0] border-[#C8A095] ring-2 ring-[#4C1824]/20 shadow-xs'
                           : 'bg-[#FAF6F0]/60 border-[#EADBCC] hover:bg-[#FAF6F0]'
-                      }`}
+                        }`}
                     >
                       <Umbrella className="w-6 h-6 text-[#4C1824] mb-2.5" />
                       <span className="font-semibold text-sm text-[#2B181C] mb-1">
@@ -2969,7 +3272,7 @@ export const BookTablePage = () => {
 
               {/* RHS CARD: Your Selection (col-span-5) */}
               <div className="lg:col-span-5 bg-white rounded-[26px] sm:rounded-[28px] border border-[#EADBCC] p-5 sm:p-6 shadow-xs flex flex-col justify-between h-full transition-all duration-300">
-                
+
                 {!experience ? (
                   /* Empty state when experience is not selected yet */
                   <div className="flex-1 flex flex-col items-center justify-center text-center p-6 sm:p-8 min-h-[420px] animate-in fade-in zoom-in-95 duration-300">
@@ -3020,7 +3323,7 @@ export const BookTablePage = () => {
 
                     {/* Key-Value Summary List */}
                     <div className="space-y-3.5 text-xs sm:text-[13px]">
-                      
+
                       {/* Experience */}
                       <div className="flex items-center justify-between py-1 border-b border-[#F0E5D8]/70">
                         <div className="flex items-center gap-2 text-[#7A5B53]">
@@ -3046,6 +3349,11 @@ export const BookTablePage = () => {
                           <span>Time</span>
                         </div>
                         <span className="font-semibold text-[#2B181C]">{time}</span>
+                      </div>
+
+                      <div className="flex items-center justify-between py-1 border-b border-[#F0E5D8]/70">
+                        <span className="text-[#7A5B53]">Duration</span>
+                        <span className="font-semibold text-[#2B181C]">{formatDuration(durationMinutes)}</span>
                       </div>
 
                       {/* Dining Preference */}
@@ -3089,11 +3397,10 @@ export const BookTablePage = () => {
                   window.scrollTo({ top: window.innerWidth < 640 ? 0 : 120, behavior: 'smooth' });
                   setCurrentStep(2);
                 }}
-                className={`font-medium text-sm sm:text-[15px] px-8 py-3.5 rounded-full shadow-md transition-all duration-200 flex items-center gap-2 ${
-                  experience
+                className={`font-medium text-sm sm:text-[15px] px-8 py-3.5 rounded-full shadow-md transition-all duration-200 flex items-center gap-2 ${experience
                     ? 'bg-[#4C1824] hover:bg-[#38111A] text-white hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] cursor-pointer'
                     : 'bg-[#4C1824]/40 text-white/70 cursor-not-allowed shadow-none'
-                }`}
+                  }`}
               >
                 <span>Explore Available Tables</span>
                 <ArrowRight className="w-4 h-4 text-white" />
@@ -3112,17 +3419,18 @@ export const BookTablePage = () => {
               <div className="mb-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl p-4 flex items-center gap-3 animate-in slide-in-from-top-2 shadow-sm">
                 <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
                 <div className="text-xs sm:text-sm">
-                  <span className="font-bold">{collisionWarning.tableName}</span> is already reserved for <span className="font-semibold">{collisionWarning.date}</span> at <span className="font-semibold">{collisionWarning.time}</span>. Please choose another table or time slot.
+                  {collisionWarning.message || (
+                    <><span className="font-bold">{collisionWarning.tableName}</span> is already booked for <span className="font-semibold">{collisionWarning.date}</span> at <span className="font-semibold">{collisionWarning.time}</span> for {formatDuration(durationMinutes)}. Please choose another table or time.</>
+                  )}
                 </div>
               </div>
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-8 items-stretch">
-              
+
               {/* Left Column (Full-Width col-span-12 during floor overview & table zoom; col-span-7 ONLY when seated in chair POV!) */}
-              <div className={`transition-all duration-500 ease-in-out ${
-                viewMode === 'chair' ? 'lg:col-span-7' : 'lg:col-span-12'
-              }`}>
+              <div className={`transition-all duration-500 ease-in-out ${viewMode === 'chair' ? 'lg:col-span-7' : 'lg:col-span-12'
+                }`}>
                 {viewMode === 'chair' ? (
                   <Chair3DViewInside
                     table={currentTableObj}
@@ -3159,7 +3467,7 @@ export const BookTablePage = () => {
               {/* Right Column (col-span-5): Revealed ONLY in chair POV mode! */}
               {viewMode === 'chair' && (
                 <div className="lg:col-span-5 bg-white rounded-[28px] border border-[#EADBCC] p-6 sm:p-7 shadow-xs flex flex-col justify-between h-full animate-in fade-in slide-in-from-right-4 duration-300">
-                  
+
                   <div className="space-y-6">
                     {/* Section 1: Your Reservation */}
                     <div>
@@ -3192,15 +3500,13 @@ export const BookTablePage = () => {
                         </div>
 
                         <div className="flex items-center justify-between py-1 border-b border-[#F0E5D8]/70">
-                          <span className="text-[#7A5B53]">Party Size</span>
-                          <span className="font-semibold text-[#2B181C]">{selectedSeats.length || currentTableObj.capacity} People</span>
+                          <span className="text-[#7A5B53]">Duration</span>
+                          <span className="font-semibold text-[#2B181C]">{formatDuration(durationMinutes)}</span>
                         </div>
 
                         <div className="flex items-center justify-between py-1 border-b border-[#F0E5D8]/70">
-                          <span className="text-[#7A5B53]">Dining Area</span>
-                          <span className="font-semibold text-[#2B181C]">
-                            {currentTableObj.area}
-                          </span>
+                          <span className="text-[#7A5B53]">Party Size</span>
+                          <span className="font-semibold text-[#2B181C]">{selectedSeats.length || currentTableObj.capacity} People</span>
                         </div>
 
                         <div className="flex items-center justify-between py-1">
@@ -3208,6 +3514,10 @@ export const BookTablePage = () => {
                           <span className="font-bold text-[#4C1824]">
                             ₹{bookingAmount}
                           </span>
+                        </div>
+
+                        <div className="bg-[#FAF5EE] border border-[#EADBCC] rounded-xl px-3 py-2 text-[11px] leading-relaxed text-[#5B1123] font-medium">
+                          This amount will be deducted from your final food bill after you place your order.
                         </div>
                       </div>
                     </div>
@@ -3274,10 +3584,9 @@ export const BookTablePage = () => {
                       </div>
 
                       {/* Seat Buttons: strictly matches table capacity (2, 4, or 6) */}
-                      <div className={`grid gap-2.5 ${
-                        currentTableObj.capacity === 2 ? 'grid-cols-2' :
-                        currentTableObj.capacity === 4 ? 'grid-cols-4' : 'grid-cols-3 sm:grid-cols-6'
-                      }`}>
+                      <div className={`grid gap-2.5 ${currentTableObj.capacity === 2 ? 'grid-cols-2' :
+                          currentTableObj.capacity === 4 ? 'grid-cols-4' : 'grid-cols-3 sm:grid-cols-6'
+                        }`}>
                         {currentTableObj.seats.map((seat) => {
                           const isSelected = selectedSeats.includes(seat);
                           return (
@@ -3285,11 +3594,10 @@ export const BookTablePage = () => {
                               <button
                                 type="button"
                                 onClick={() => toggleSeat(seat)}
-                                className={`w-full relative rounded-2xl py-3 px-2 flex flex-col items-center justify-center transition-all cursor-pointer border ${
-                                  isSelected
+                                className={`w-full relative rounded-2xl py-3 px-2 flex flex-col items-center justify-center transition-all cursor-pointer border ${isSelected
                                     ? 'bg-[#4C1824] text-white border-[#4C1824] shadow-sm'
                                     : 'bg-white text-[#2B181C] border-[#EADBCC] hover:bg-[#FAF5EE]'
-                                }`}
+                                  }`}
                               >
                                 {/* Selected Check Badge */}
                                 {isSelected && (
@@ -3386,7 +3694,7 @@ export const BookTablePage = () => {
               </div>
 
               <div className="space-y-4">
-                {/* Full Name */}
+                {/* Full Name (Alphabets only) */}
                 <div>
                   <label className="block text-xs font-semibold text-[#2B181C] mb-1.5">
                     Full Name *
@@ -3396,18 +3704,19 @@ export const BookTablePage = () => {
                     <input
                       type="text"
                       required
-                      placeholder="Enter your full name"
+                      placeholder="Enter your full name (alphabets only)"
                       value={guestName}
                       onChange={(e) => {
-                        setGuestName(e.target.value);
-                        setCardName(e.target.value);
+                        const alphaOnly = e.target.value.replace(/[^A-Za-z\s]/g, '');
+                        setGuestName(alphaOnly);
+                        setCardName(alphaOnly);
                       }}
                       className="w-full bg-white border border-[#EADBCC] rounded-xl pl-11 pr-4 py-3 text-xs sm:text-sm text-[#2B181C] placeholder:text-[#9C8279] focus:outline-none focus:border-[#4C1824] focus:ring-1 focus:ring-[#4C1824]"
                     />
                   </div>
                 </div>
 
-                {/* Email Address */}
+                {/* Email Address (Valid email ending at .com, nothing allowed after .com) */}
                 <div>
                   <label className="block text-xs font-semibold text-[#2B181C] mb-1.5">
                     Email Address *
@@ -3417,15 +3726,27 @@ export const BookTablePage = () => {
                     <input
                       type="email"
                       required
-                      placeholder="Enter your email address"
+                      placeholder="name@gmail.com"
                       value={guestEmail}
-                      onChange={(e) => setGuestEmail(e.target.value)}
+                      onChange={(e) => {
+                        let val = e.target.value.replace(/\s/g, '');
+                        const comIdx = val.toLowerCase().indexOf('.com');
+                        if (comIdx !== -1) {
+                          val = val.slice(0, comIdx + 4);
+                        }
+                        setGuestEmail(val);
+                      }}
                       className="w-full bg-white border border-[#EADBCC] rounded-xl pl-11 pr-4 py-3 text-xs sm:text-sm text-[#2B181C] placeholder:text-[#9C8279] focus:outline-none focus:border-[#4C1824] focus:ring-1 focus:ring-[#4C1824]"
                     />
                   </div>
+                  {guestEmail && !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.com$/i.test(guestEmail.trim()) && (
+                    <p className="text-[11px] text-[#DC2626] mt-1 font-medium">
+                      Please enter a valid email address ending with .com (e.g. name@gmail.com).
+                    </p>
+                  )}
                 </div>
 
-                {/* Phone Number */}
+                {/* Phone Number (10 digits only) */}
                 <div>
                   <label className="block text-xs font-semibold text-[#2B181C] mb-1.5">
                     Phone Number *
@@ -3438,16 +3759,18 @@ export const BookTablePage = () => {
                     </div>
                     <input
                       type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
                       required
-                      placeholder="Enter your phone number"
+                      placeholder="Enter 10-digit phone number"
                       value={guestPhone}
-                      onChange={(e) => setGuestPhone(e.target.value)}
+                      onChange={(e) => setGuestPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                       className="w-full bg-white border border-[#EADBCC] rounded-xl pl-24 pr-4 py-3 text-xs sm:text-sm text-[#2B181C] placeholder:text-[#9C8279] focus:outline-none focus:border-[#4C1824] focus:ring-1 focus:ring-[#4C1824]"
                     />
                   </div>
                 </div>
 
-                {/* Special Requests */}
+                {/* Special Requests (Max 40 characters) */}
                 <div>
                   <label className="block text-xs font-semibold text-[#2B181C] mb-1.5">
                     Special Requests (Optional)
@@ -3456,14 +3779,14 @@ export const BookTablePage = () => {
                     <MessageSquare className="w-4 h-4 text-[#7A5B53] absolute left-4 top-4" />
                     <textarea
                       rows={3}
-                      maxLength={250}
+                      maxLength={40}
                       placeholder="Let us know if you have any special requirements..."
                       value={specialRequests}
-                      onChange={(e) => setSpecialRequests(e.target.value)}
+                      onChange={(e) => setSpecialRequests(e.target.value.slice(0, 40))}
                       className="w-full bg-white border border-[#EADBCC] rounded-xl pl-11 pr-4 py-3 text-xs sm:text-sm text-[#2B181C] placeholder:text-[#9C8279] focus:outline-none focus:border-[#4C1824] focus:ring-1 focus:ring-[#4C1824] resize-none"
                     />
                     <span className="absolute bottom-3 right-4 text-[11px] text-[#8A6B63]">
-                      {specialRequests.length} / 250
+                      {specialRequests.length} / 40
                     </span>
                   </div>
                 </div>
@@ -3521,21 +3844,36 @@ export const BookTablePage = () => {
                 <span>Back</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (!agreeTerms) {
-                    alert("Please agree to Lunar's reservation policies and terms to continue.");
-                    return;
-                  }
-                  window.scrollTo({ top: 120, behavior: 'smooth' });
-                  setCurrentStep(4);
-                }}
-                className="bg-[#4C1824] hover:bg-[#38111A] text-white font-medium text-xs sm:text-sm px-8 py-3 rounded-full shadow-md hover:shadow-xl transition-all flex items-center gap-2 cursor-pointer"
-              >
-                <span>Continue to Payment</span>
-                <ArrowRight className="w-3.5 h-3.5 text-white" />
-              </button>
+              {(() => {
+                const isStep3Valid =
+                  guestName.trim().length > 0 &&
+                  /^[A-Za-z\s]+$/.test(guestName.trim()) &&
+                  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.com$/i.test(guestEmail.trim()) &&
+                  /^\d{10}$/.test(guestPhone) &&
+                  agreeTerms;
+                return (
+                  <button
+                    type="button"
+                    disabled={!isStep3Valid || isProcessingPayment}
+                    onClick={() => {
+                      if (!isStep3Valid) return;
+                      if (shouldSkipPayment) {
+                        handleSkipPaymentReschedule();
+                        return;
+                      }
+                      window.scrollTo({ top: 120, behavior: 'smooth' });
+                      setCurrentStep(4);
+                    }}
+                    className={`font-medium text-xs sm:text-sm px-8 py-3 rounded-full transition-all flex items-center gap-2 ${isStep3Valid && !isProcessingPayment
+                        ? 'bg-[#4C1824] hover:bg-[#38111A] text-white shadow-md hover:shadow-xl cursor-pointer'
+                        : 'bg-[#4C1824]/40 text-white/80 cursor-not-allowed'
+                      }`}
+                  >
+                    <span>{shouldSkipPayment ? 'Confirm Reschedule' : 'Continue to Payment'}</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-white" />
+                  </button>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -3546,10 +3884,10 @@ export const BookTablePage = () => {
         {currentStep === 4 && (
           <div className="max-w-5xl mx-auto font-['Hanken_Grotesk'] font-hanken animate-in fade-in duration-300">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-7 items-start">
-              
+
               {/* Left Column: Payment Options (col-span-7) */}
               <div className="lg:col-span-7 space-y-5">
-                
+
                 {/* Payment Methods Card */}
                 <div className="bg-white rounded-2xl border border-[#EFE6DE] p-5 sm:p-6 shadow-xs">
                   <div className="flex items-center justify-between pb-4 border-b border-[#EFE6DE] mb-5">
@@ -3572,16 +3910,15 @@ export const BookTablePage = () => {
                     </span>
                   </div>
 
-                  {/* Payment Tabs (Card, UPI / QR, Net Banking) */}
-                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3 mb-6">
+                  {/* Payment Tabs (Card, UPI / QR) */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3 mb-6">
                     <button
                       type="button"
                       onClick={() => { setPaymentMethod('card'); setPaymentError(''); }}
-                      className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-                        paymentMethod === 'card'
+                      className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${paymentMethod === 'card'
                           ? 'border-[#5B1123] bg-[#FDF2F4] text-[#5B1123] shadow-2xs ring-1 ring-[#5B1123]/20'
                           : 'border-[#EFE6DE] bg-white text-[#6C5A59] hover:border-[#5B1123]/30 hover:bg-[#FAF5F2]'
-                      }`}
+                        }`}
                     >
                       <CreditCard className={`w-5 h-5 ${paymentMethod === 'card' ? 'text-[#5B1123]' : 'text-[#6C5A59]'}`} />
                       <span className="text-xs font-bold leading-tight">Card</span>
@@ -3590,27 +3927,13 @@ export const BookTablePage = () => {
                     <button
                       type="button"
                       onClick={() => { setPaymentMethod('upi'); setPaymentError(''); }}
-                      className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-                        paymentMethod === 'upi'
+                      className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${paymentMethod === 'upi'
                           ? 'border-[#5B1123] bg-[#FDF2F4] text-[#5B1123] shadow-2xs ring-1 ring-[#5B1123]/20'
                           : 'border-[#EFE6DE] bg-white text-[#6C5A59] hover:border-[#5B1123]/30 hover:bg-[#FAF5F2]'
-                      }`}
+                        }`}
                     >
                       <QrCode className={`w-5 h-5 ${paymentMethod === 'upi' ? 'text-[#5B1123]' : 'text-[#6C5A59]'}`} />
                       <span className="text-xs font-bold leading-tight">UPI / QR</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => { setPaymentMethod('netbanking'); setPaymentError(''); }}
-                      className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
-                        paymentMethod === 'netbanking'
-                          ? 'border-[#5B1123] bg-[#FDF2F4] text-[#5B1123] shadow-2xs ring-1 ring-[#5B1123]/20'
-                          : 'border-[#EFE6DE] bg-white text-[#6C5A59] hover:border-[#5B1123]/30 hover:bg-[#FAF5F2]'
-                      }`}
-                    >
-                      <Building2 className={`w-5 h-5 ${paymentMethod === 'netbanking' ? 'text-[#5B1123]' : 'text-[#6C5A59]'}`} />
-                      <span className="text-xs font-bold leading-tight">Net Banking</span>
                     </button>
                   </div>
 
@@ -3657,42 +3980,25 @@ export const BookTablePage = () => {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#33151C] mb-1.5">
-                            Expiry (MM/YY)
-                          </label>
-                          <input
-                            type="text"
-                            name="cc-exp"
-                            autoComplete="off"
-                            maxLength={5}
-                            value={cardExpiry}
-                            onChange={(e) => setCardExpiry(e.target.value)}
-                            placeholder="12/28"
-                            className="w-full bg-[#FAF5F2] border border-[#EFE6DE] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-medium text-[#33151C] focus:outline-none focus:border-[#5B1123]"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#33151C] mb-1.5">
-                            CVV / CVC
-                          </label>
-                          <input
-                            type="password"
-                            name="cc-csc"
-                            autoComplete="new-password"
-                            maxLength={4}
-                            value={cardCvv}
-                            onChange={(e) => setCardCvv(e.target.value)}
-                            placeholder="•••"
-                            className="w-full bg-[#FAF5F2] border border-[#EFE6DE] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-medium text-[#33151C] focus:outline-none focus:border-[#5B1123]"
-                          />
-                        </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#33151C] mb-1.5">
+                          CVV / CVC
+                        </label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          name="cc-csc"
+                          autoComplete="new-password"
+                          maxLength={4}
+                          value={cardCvv}
+                          onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          placeholder="•••"
+                          className="w-full bg-[#FAF5F2] border border-[#EFE6DE] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-medium text-[#33151C] focus:outline-none focus:border-[#5B1123]"
+                        />
                       </div>
 
                       <p className="text-[11px] font-medium text-[#6C5A59] bg-[#FAF5F2] px-3.5 py-2.5 rounded-xl border border-[#EFE6DE]">
-                        Clicking <strong className="text-[#33151C] font-bold">Pay ₹{bookingAmount} &amp; Confirm</strong> opens the secure Razorpay Checkout gateway to complete card verification.
+                        Clicking <strong className="text-[#33151C] font-bold">Pay ₹{payableNow} &amp; Confirm</strong> securely processes your payment and confirms your reservation.
                       </p>
                     </div>
                   )}
@@ -3740,31 +4046,6 @@ export const BookTablePage = () => {
                     </div>
                   )}
 
-                  {/* Option 3: Net Banking */}
-                  {paymentMethod === 'netbanking' && (
-                    <div className="space-y-3 animate-in fade-in duration-200">
-                      <label className="block text-xs font-semibold text-[#33151C] mb-1.5">
-                        Select Your Bank
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                        {['HDFC Bank', 'ICICI Bank', 'State Bank of India', 'Axis Bank', 'Kotak Bank', 'Other Bank'].map((b) => (
-                          <button
-                            key={b}
-                            type="button"
-                            onClick={() => setSelectedBank(b)}
-                            className={`p-2.5 rounded-xl border text-xs font-semibold text-center transition-all cursor-pointer ${
-                              selectedBank === b
-                                ? 'border-[#5B1123] bg-[#FDF2F4] text-[#5B1123] font-bold'
-                                : 'border-[#EFE6DE] bg-white text-[#6C5A59] hover:border-[#5B1123]/30 hover:bg-[#FAF5F2]'
-                            }`}
-                          >
-                            {b}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   {/* Security Assurance */}
                   <div className="mt-6 pt-4 border-t border-[#EFE6DE] flex items-center justify-between text-[11px] text-[#6C5A59]">
                     <span className="flex items-center gap-1.5 font-medium">
@@ -3788,7 +4069,7 @@ export const BookTablePage = () => {
 
               {/* Right Column: Updated Reservation & Booking Summary Card (col-span-5) */}
               <div className="lg:col-span-5 bg-white rounded-2xl border border-[#EFE6DE] p-5 sm:p-6 shadow-xs space-y-5">
-                
+
                 {/* Card Header */}
                 <div className="flex items-center justify-between pb-3.5 border-b border-[#EFE6DE]">
                   <div className="flex items-center gap-3">
@@ -3847,9 +4128,13 @@ export const BookTablePage = () => {
                     <span className="font-semibold text-[#33151C]">{date} • {time}</span>
                   </div>
                   <div className="px-4 py-2.5 flex items-center justify-between">
+                    <span className="font-medium text-[#6C5A59]">Duration</span>
+                    <span className="font-semibold text-[#33151C]">{formatDuration(durationMinutes)}</span>
+                  </div>
+                  <div className="px-4 py-2.5 flex items-center justify-between">
                     <span className="font-medium text-[#6C5A59]">Dining Area</span>
                     <span className="font-semibold text-[#33151C]">
-                      {diningPreference === 'Outdoor Dining' ? 'Outdoor Sky Terrace' : 'Indoor Hall'}
+                      {diningPreference === 'Outdoor Dining' ? 'Outdoor' : 'Indoor'}
                     </span>
                   </div>
                   <div className="px-4 py-2.5 flex items-center justify-between">
@@ -3868,6 +4153,12 @@ export const BookTablePage = () => {
                       ₹{bookingAmount.toFixed(2)}
                     </span>
                   </div>
+                  {rescheduleSource && previousPaidDeposit > 0 && (
+                    <div className="flex items-center justify-between text-[#16A34A] font-semibold">
+                      <span>Previous Booking Deposit Deducted</span>
+                      <span>- ₹{previousPaidDeposit.toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-[#6C5A59]">Taxes &amp; Service</span>
                     <span className="font-semibold text-[#33151C]">Included</span>
@@ -3924,7 +4215,7 @@ export const BookTablePage = () => {
                     {isProcessingPayment ? (
                       <>
                         <div className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                        <span>Opening Gateway...</span>
+                        <span>Processing Payment...</span>
                       </>
                     ) : (
                       <>
@@ -3963,7 +4254,7 @@ export const BookTablePage = () => {
               {/* Booking Reference Pill */}
               <div className="inline-flex items-center gap-2 bg-[#FAF5F2] border border-[#EFE6DE] px-4 py-2 rounded-full text-xs sm:text-sm text-[#6C5A59]">
                 <span>Booking Reference</span>
-                <span className="font-bold text-[#33151C]">#{bookingRef}</span>
+                <span className="font-bold text-[#33151C]">{bookingRef}</span>
                 <button
                   type="button"
                   onClick={handleCopyRef}
@@ -3980,7 +4271,7 @@ export const BookTablePage = () => {
 
             {/* Two-Column Details Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-              
+
               {/* Left Card: Reservation Details */}
               <div className="bg-white rounded-2xl border border-[#EFE6DE] p-6 sm:p-7 shadow-xs flex flex-col justify-between font-['Hanken_Grotesk'] font-hanken">
                 <div>
@@ -4007,6 +4298,11 @@ export const BookTablePage = () => {
                     <div className="flex items-center justify-between py-1.5 border-b border-[#EFE6DE]/70">
                       <span className="text-[#6C5A59]">Time</span>
                       <span className="font-semibold text-[#33151C]">{time}</span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-1.5 border-b border-[#EFE6DE]/70">
+                      <span className="text-[#6C5A59]">Duration</span>
+                      <span className="font-semibold text-[#33151C]">{formatDuration(durationMinutes)}</span>
                     </div>
 
                     <div className="flex items-center justify-between py-1.5 border-b border-[#EFE6DE]/70">
@@ -4097,7 +4393,7 @@ export const BookTablePage = () => {
                     <div className="flex items-center justify-between py-2 border-b border-[#EFE6DE]/70">
                       <span className="text-[#6C5A59]">Payment Method</span>
                       <span className="font-semibold text-[#33151C]">
-                        {confirmedBooking?.paymentMethod || 'Credit / Debit Card (Razorpay)'}
+                        {(confirmedBooking?.paymentMethod || 'Card').replace(/^Credit\s*\/\s*Debit\s*Card(?:\s*\(Razorpay\))?$/i, 'Card')}
                       </span>
                     </div>
 
@@ -4112,7 +4408,7 @@ export const BookTablePage = () => {
                       <span className="text-[#6C5A59]">Payment Status</span>
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
                         <Check className="w-3 h-3 text-emerald-600" />
-                        {confirmedBooking?.paymentStatus || `Paid (₹${bookingAmount})`}
+                        Complete
                       </span>
                     </div>
 
@@ -4174,30 +4470,14 @@ export const BookTablePage = () => {
               </div>
             </div>
 
-            {/* Bottom Action Buttons in Step 5: Direct customer to Scan Table QR when arriving at restaurant */}
+            {/* Bottom Action Buttons in Step 5 */}
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                to={`/qr?table=${currentTableObj?.id || 'T01'}`}
-                className="bg-[#FABE24] hover:bg-[#E5AC20] text-[#2B181C] font-bold text-xs sm:text-sm px-6 py-3.5 rounded-full shadow-md hover:shadow-xl transition-all flex items-center gap-2 cursor-pointer hover:scale-105 active:scale-95"
-              >
-                <QrCode className="w-4 h-4 text-[#2B181C]" />
-                <span>Scan Table QR at Restaurant</span>
-              </Link>
-
               <Link
                 to="/menu"
                 className="bg-white border border-[#EFE6DE] text-[#5B1123] hover:bg-[#FAF5F2] font-medium text-xs sm:text-sm px-5 py-3.5 rounded-full shadow-xs transition-all flex items-center gap-2 cursor-pointer hover:scale-105"
               >
                 <UtensilsCrossed className="w-4 h-4 text-[#5B1123]" />
                 <span>View Menu</span>
-              </Link>
-
-              <Link
-                to="/customer/orders"
-                className="bg-[#4C1824] hover:bg-[#38111A] text-white font-medium text-xs sm:text-sm px-6 py-3.5 rounded-full shadow-md hover:shadow-xl transition-all flex items-center gap-2 cursor-pointer hover:scale-105 active:scale-95"
-              >
-                <Calendar className="w-4 h-4 text-[#FABE24]" />
-                <span>View in My Orders (Step 5)</span>
               </Link>
 
               <button
@@ -4230,7 +4510,7 @@ export const BookTablePage = () => {
          ======================================================== */}
       <footer className="w-full border-t border-[#EADBCC]/80 bg-[#FAF7F2] py-8 px-4 sm:px-8 mt-16 font-hanken">
         <div className="max-w-[1280px] mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#7A5B53]">
-          
+
           {/* Copyright */}
           <div>
             © 2026 Lunar Restaurant. All Rights Reserved.
@@ -4248,13 +4528,13 @@ export const BookTablePage = () => {
             {/* Instagram */}
             <a href="#instagram" aria-label="Instagram" className="hover:text-[#4C1824] transition-colors">
               <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/>
+                <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
               </svg>
             </a>
             {/* LinkedIn */}
             <a href="#linkedin" aria-label="LinkedIn" className="hover:text-[#4C1824] transition-colors">
               <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                <path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/>
+                <path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" />
               </svg>
             </a>
             {/* Chat */}
@@ -4268,7 +4548,7 @@ export const BookTablePage = () => {
             {/* TikTok */}
             <a href="#tiktok" aria-label="TikTok" className="hover:text-[#4C1824] transition-colors">
               <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z"/>
+                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
               </svg>
             </a>
           </div>

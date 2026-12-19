@@ -1,4 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useAppStore } from '../../../store/store';
+import { getOrderNetAmount } from '../../../utils/tableReservations';
+import { computeOrderWaitingPriority, usePriorityNowTick } from '../../../utils/orderPriority';
 import { 
   Search, 
   ChevronDown, 
@@ -21,6 +24,8 @@ import {
 } from 'lucide-react';
 
 export const OrderManagementAdmin = () => {
+  const { orders: storeOrders = [], bookings = [], payments = [], sessions = [], tables = [] } = useAppStore();
+  const priorityNowTick = usePriorityNowTick(5000);
   // -----------------------------------------------------------
   // FILTER & SEARCH STATES
   // -----------------------------------------------------------
@@ -67,10 +72,11 @@ export const OrderManagementAdmin = () => {
       ],
       amount: 820,
       orderTime: '2:35 PM',
-      status: 'New',
+      status: 'Pending',
       orderType: 'Dine-In',
       orderSource: 'Customer App',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'UPI'
     },
     {
       id: 'ORD-8269',
@@ -90,7 +96,8 @@ export const OrderManagementAdmin = () => {
       status: 'Confirmed',
       orderType: 'Dine-In',
       orderSource: 'Waiter POS',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'Credit Card'
     },
     {
       id: 'ORD-8268',
@@ -111,7 +118,8 @@ export const OrderManagementAdmin = () => {
       status: 'Preparing',
       orderType: 'Dine-In',
       orderSource: 'Customer App',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'UPI'
     },
     {
       id: 'ORD-8267',
@@ -131,7 +139,8 @@ export const OrderManagementAdmin = () => {
       status: 'Ready',
       orderType: 'Dine-In',
       orderSource: 'Waiter POS',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'Debit Card'
     },
     {
       id: 'ORD-8266',
@@ -152,7 +161,8 @@ export const OrderManagementAdmin = () => {
       status: 'Served',
       orderType: 'Dine-In',
       orderSource: 'Customer App',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'Cash'
     },
     {
       id: 'ORD-8265',
@@ -173,7 +183,8 @@ export const OrderManagementAdmin = () => {
       status: 'Served',
       orderType: 'Dine-In',
       orderSource: 'Waiter POS',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'Credit Card'
     },
     {
       id: 'ORD-8264',
@@ -193,7 +204,8 @@ export const OrderManagementAdmin = () => {
       status: 'Preparing',
       orderType: 'Dine-In',
       orderSource: 'Customer App',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'UPI'
     },
     {
       id: 'ORD-8263',
@@ -213,36 +225,108 @@ export const OrderManagementAdmin = () => {
       status: 'Confirmed',
       orderType: 'Dine-In',
       orderSource: 'Waiter POS',
-      paymentStatus: 'Paid'
+      paymentStatus: 'Paid',
+      paymentMethod: 'Cash'
     }
   ]);
 
+  // Sync live backend orders from Neon DB into Admin & Manager Order Management
+  useEffect(() => {
+    if (!Array.isArray(storeOrders) || storeOrders.length === 0) return;
+    const formatOrdTime = (iso) => {
+      if (!iso) return 'Just now';
+      try {
+        return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      } catch {
+        return 'Just now';
+      }
+    };
+    const mapped = storeOrders.map((ord) => {
+      const itemsArr = Array.isArray(ord.items) ? ord.items : [];
+      const itemsCount = itemsArr.reduce((sum, it) => sum + (Number(it.qty) || 1), 0) || 1;
+      const itemsSummary = itemsArr.map((it) => `${it.name} (x${Number(it.qty) || 1})`).join(', ') || 'Order Items';
+      const matchedBooking = bookings.find(
+        (b) =>
+          (ord.reservationId && b.id === ord.reservationId) ||
+          (ord.tableNumber && (b.tableNo === ord.tableNumber || b.table === ord.tableNumber))
+      );
+      const matchedPayment = payments.find(
+        (p) =>
+          (p.orderId && String(p.orderId) === String(ord.id)) ||
+          (ord.reservationId && p.reservationId && String(p.reservationId) === String(ord.reservationId))
+      );
+      const matchedSession = sessions.find(
+        (s) => ord.sessionId && String(s.id) === String(ord.sessionId)
+      );
+      const rawStatus = ord.status || 'Placed';
+      const adminStatus = (rawStatus === 'Placed' || rawStatus === 'New') ? 'Pending' : rawStatus;
+      return {
+        id: ord.id,
+        userId: ord.userId,
+        customerEmail: ord.customerEmail,
+        reservationId: ord.reservationId,
+        createdAt: ord.createdAt,
+        updatedAt: ord.updatedAt,
+        customer: matchedBooking?.customerName || (ord.placedBy === 'Waiter' ? `Table ${ord.tableNumber || 'T01'} Guest` : 'Customer'),
+        phone: matchedBooking?.phone || '-',
+        table: ord.tableNumber || 'T01',
+        priority: computeOrderWaitingPriority(ord, Date.now(), bookings, storeOrders),
+        station: 'Main Course',
+        itemsCount,
+        itemsSummary,
+        items: itemsArr.map((it) => ({
+          id: it.id,
+          name: it.name,
+          qty: Number(it.qty) || 1,
+          price: Number(it.price) || 0,
+          status: it.status || 'Active',
+          cancelReason: it.cancelReason || '',
+        })),
+        amount: getOrderNetAmount(ord.totalAmount, rawStatus, ord.tableNumber || 'T01', tables, { order: ord, bookings }),
+        orderTime: formatOrdTime(ord.createdAt),
+        status: adminStatus,
+        orderType: 'Dine-In',
+        orderSource: ord.placedBy === 'Waiter' ? 'Waiter POS' : 'Customer App',
+        paymentStatus: ord.paymentStatus || matchedPayment?.status || matchedSession?.paymentStatus || 'Pending',
+        paymentMethod: (() => {
+          const rawMethod = matchedPayment?.method || ord.paymentMethod || matchedSession?.paymentMethod || '';
+          if (rawStatus === 'Completed' && (!rawMethod || rawMethod === 'Card / Waiter Settled' || rawMethod === 'Not Specified')) {
+            return 'Cash';
+          }
+          return rawMethod || 'Not Specified';
+        })(),
+        notes: String(ord.customerNote || ord.note || '').trim(),
+      };
+    });
+    setOrdersList((prev) => {
+      const liveIds = new Set(mapped.map((m) => m.id));
+      const mockOnly = prev.filter((p) => !liveIds.has(p.id) && p.id.startsWith('ORD-82'));
+      return [...mapped, ...mockOnly];
+    });
+    setSelectedOrder((prev) => {
+      if (!prev) return null;
+      const updated = mapped.find((m) => m.id === prev.id);
+      return updated ? { ...prev, ...updated } : prev;
+    });
+  }, [storeOrders, bookings, payments, sessions]);
+
   // -----------------------------------------------------------
-  // 6 STATUS CARDS METRICS
+  // 5 STATUS CARDS METRICS (Real-time from ordersList)
   // -----------------------------------------------------------
-  const statusCards = [
+  const statusCards = useMemo(() => [
     {
       key: 'All',
       label: 'All Orders',
-      count: 148,
+      count: ordersList.length,
       icon: Layers,
       bg: 'bg-[#FDF2F4]',
       text: 'text-[#5B1123]',
       border: 'border-[#F5D8DE]'
     },
     {
-      key: 'New',
-      label: 'New',
-      count: 12,
-      icon: Plus,
-      bg: 'bg-[#E0F2FE]',
-      text: 'text-[#0284C7]',
-      border: 'border-[#BAE6FD]'
-    },
-    {
       key: 'Confirmed',
       label: 'Confirmed',
-      count: 28,
+      count: ordersList.filter((o) => o.status === 'Confirmed').length,
       icon: CheckCircle2,
       bg: 'bg-[#DCFCE7]',
       text: 'text-[#16A34A]',
@@ -251,7 +335,7 @@ export const OrderManagementAdmin = () => {
     {
       key: 'Preparing',
       label: 'Preparing',
-      count: 36,
+      count: ordersList.filter((o) => o.status === 'Preparing').length,
       icon: ChefHat,
       bg: 'bg-[#FEF3C7]',
       text: 'text-[#D97706]',
@@ -260,8 +344,7 @@ export const OrderManagementAdmin = () => {
     {
       key: 'Ready',
       label: 'Ready',
-      count: 18,
-      // Tray / cloche bell SVG icon matching Image 1
+      count: ordersList.filter((o) => o.status === 'Ready' || o.status === 'Ready to Serve').length,
       icon: (props) => (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
           <path d="M12 4v2" />
@@ -277,13 +360,13 @@ export const OrderManagementAdmin = () => {
     {
       key: 'Served',
       label: 'Served',
-      count: 54,
+      count: ordersList.filter((o) => o.status === 'Served').length,
       icon: CheckCheck,
       bg: 'bg-[#D1FAE5]',
       text: 'text-[#059669]',
       border: 'border-[#A7F3D0]'
     }
-  ];
+  ], [ordersList]);
 
   // -----------------------------------------------------------
   // SORTING & FILTERING LOGIC
@@ -311,16 +394,18 @@ export const OrderManagementAdmin = () => {
       if (orderStatusDropdown !== 'All') {
         if (orderStatusDropdown === 'Ready') {
           if (order.status !== 'Ready' && order.status !== 'Ready to Serve') return false;
-        } else if (orderStatusDropdown === 'Cancel') {
+        } else if (orderStatusDropdown === 'Cancelled') {
           if (order.status !== 'Cancel' && order.status !== 'Cancelled') return false;
-        } else if (orderStatusDropdown === 'Accept') {
-          if (order.status !== 'Accept' && order.status !== 'Accepted') return false;
+        } else if (orderStatusDropdown === 'Accepted') {
+          if (order.status !== 'Accept' && order.status !== 'Accepted' && order.status !== 'Confirmed') return false;
+        } else if (orderStatusDropdown === 'Completed') {
+          if (order.status !== 'Completed') return false;
         } else if (order.status !== orderStatusDropdown) {
           return false;
         }
       }
       // 3. Priority Filter
-      if (priorityFilter !== 'All' && order.priority !== priorityFilter) {
+      if (priorityFilter !== 'All' && computeOrderWaitingPriority(order, priorityNowTick, bookings, storeOrders) !== priorityFilter) {
         return false;
       }
       // 4. Station Filter
@@ -413,11 +498,13 @@ export const OrderManagementAdmin = () => {
   // Status Badge Helper matching Image 1
   const renderStatusBadge = (status) => {
     switch (status) {
+      case 'Pending':
+      case 'Placed':
       case 'New':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E0F2FE] text-[#0284C7] border border-[#BAE6FD]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#0284C7]"></span>
-            <span>New</span>
+            <span>Pending</span>
           </span>
         );
       case 'Accept':
@@ -457,6 +544,13 @@ export const OrderManagementAdmin = () => {
             <span>Served</span>
           </span>
         );
+      case 'Delayed':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626]"></span>
+            <span>Delayed</span>
+          </span>
+        );
       case 'On Hold':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A]">
@@ -493,6 +587,56 @@ export const OrderManagementAdmin = () => {
     }
   };
 
+  const updatePaymentStatus = (orderId, newPaymentStatus) => {
+    setOrdersList(prev => prev.map(o => o.id === orderId ? { ...o, paymentStatus: newPaymentStatus } : o));
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder(prev => ({ ...prev, paymentStatus: newPaymentStatus }));
+    }
+  };
+
+  const updatePaymentMethod = (orderId, newPaymentMethod) => {
+    setOrdersList(prev => prev.map(o => o.id === orderId ? { ...o, paymentMethod: newPaymentMethod } : o));
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder(prev => ({ ...prev, paymentMethod: newPaymentMethod }));
+    }
+  };
+
+  const renderPaymentStatusBadge = (paymentStatus = 'Pending') => {
+    switch (paymentStatus) {
+      case 'Paid':
+        return (
+          <span className="px-2.5 py-1 rounded-md bg-[#EDFDF4] text-[#10B981] font-bold text-[10px] border border-[#A7F3D0]">
+            Paid
+          </span>
+        );
+      case 'Pending':
+        return (
+          <span className="px-2.5 py-1 rounded-md bg-[#FEF3C7] text-[#D97706] font-bold text-[10px] border border-[#FDE68A]">
+            Pending
+          </span>
+        );
+      case 'Unpaid':
+      case 'Failed':
+        return (
+          <span className="px-2.5 py-1 rounded-md bg-[#FEE2E2] text-[#DC2626] font-bold text-[10px] border border-[#FECACA]">
+            {paymentStatus}
+          </span>
+        );
+      case 'Refunded':
+        return (
+          <span className="px-2.5 py-1 rounded-md bg-[#E0F2FE] text-[#0284C7] font-bold text-[10px] border border-[#BAE6FD]">
+            Refunded
+          </span>
+        );
+      default:
+        return (
+          <span className="px-2.5 py-1 rounded-md bg-[#F3F4F6] text-[#6C5A59] font-bold text-[10px] border border-[#E5E7EB]">
+            {paymentStatus}
+          </span>
+        );
+    }
+  };
+
   return (
     <div className="space-y-6 font-['Hanken_Grotesk'] font-hanken">
       
@@ -514,10 +658,10 @@ export const OrderManagementAdmin = () => {
 
       {/* 
         ========================================================
-        2. TOP 6 METRIC / STATUS FILTER CARDS (MATCHING IMAGE 1)
+        2. TOP 5 METRIC / STATUS FILTER CARDS
         ========================================================
       */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3.5 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5 sm:gap-4">
         {statusCards.map((card) => {
           const Icon = card.icon;
           const isSelected = selectedStatusFilter === card.key;
@@ -557,13 +701,13 @@ export const OrderManagementAdmin = () => {
           3. Bottom Pagination Bar
         ========================================================
       */}
-      <div className="bg-white rounded-2xl border border-[#EFE6DE] shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-[#EFE6DE] shadow-xs overflow-visible">
         
         {/* Top: Search & Filter Controls Area inside the card */}
-        <div className="p-4 sm:p-5 flex items-center gap-3 w-full flex-wrap sm:flex-nowrap">
+        <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-3 w-full">
           
           {/* Left: Search Input (takes all remaining space with flex-1, removing unnecessary gap) */}
-          <div className="relative flex-1 min-w-[240px]">
+          <div className="relative w-full sm:flex-1 sm:min-w-[240px]">
             <Search className="w-4 h-4 text-[#A99B9A] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -584,14 +728,14 @@ export const OrderManagementAdmin = () => {
           </div>
 
           {/* Right: Three Separate Filter Buttons (Priority, Station, Status) + Reset */}
-          <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5 w-full sm:w-auto sm:shrink-0">
             
             {/* 1. Priority Filter Button */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'priority' ? null : 'priority')}
-                className={`flex items-center justify-between gap-2.5 px-4 py-2.5 min-w-[130px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
+                className={`w-full sm:w-auto flex items-center justify-between gap-2.5 px-4 py-2.5 sm:min-w-[130px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   priorityFilter !== 'All' 
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]' 
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
@@ -601,7 +745,7 @@ export const OrderManagementAdmin = () => {
                 <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               </button>
               {openDropdown === 'priority' && (
-                <div className="absolute right-0 top-full mt-1.5 w-40 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-40 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
                   {['All', 'Urgent', 'High', 'Medium', 'Normal'].map(p => (
                     <button
                       key={p}
@@ -621,7 +765,7 @@ export const OrderManagementAdmin = () => {
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'station' ? null : 'station')}
-                className={`flex items-center justify-between gap-2.5 px-4 py-2.5 min-w-[145px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
+                className={`w-full sm:w-auto flex items-center justify-between gap-2.5 px-4 py-2.5 sm:min-w-[145px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   stationFilter !== 'All' 
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]' 
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
@@ -651,7 +795,7 @@ export const OrderManagementAdmin = () => {
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'status' ? null : 'status')}
-                className={`flex items-center justify-between gap-2.5 px-4 py-2.5 min-w-[130px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
+                className={`w-full sm:w-auto flex items-center justify-between gap-2.5 px-4 py-2.5 sm:min-w-[130px] rounded-2xl border text-xs font-semibold transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   orderStatusDropdown !== 'All' 
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]' 
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
@@ -661,15 +805,17 @@ export const OrderManagementAdmin = () => {
                 <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               </button>
               {openDropdown === 'status' && (
-                <div className="absolute right-0 top-full mt-1.5 w-44 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
-                  {['All', 'New', 'Confirmed', 'Preparing', 'Ready', 'Served', 'On Hold', 'Cancel', 'Accept'].map(st => (
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-44 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
+                  {['All', 'Pending', 'Accepted', 'Preparing', 'Ready', 'Served', 'On Hold', 'Cancelled', 'Completed'].map(st => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => { setOrderStatusDropdown(st); setOpenDropdown(null); }}
-                      className="w-full text-left px-3.5 py-1.5 hover:bg-[#FDF2F4] hover:text-[#5B1123] font-medium"
+                      className={`w-full text-left px-3.5 py-1.5 hover:bg-[#FDF2F4] hover:text-[#5B1123] font-medium cursor-pointer ${
+                        orderStatusDropdown === st ? 'bg-[#FDF2F4] text-[#5B1123] font-bold' : ''
+                      }`}
                     >
-                      {st === 'All' ? 'All Statuses' : st}
+                      {st === 'All' ? 'All Orders' : st}
                     </button>
                   ))}
                 </div>
@@ -810,7 +956,7 @@ export const OrderManagementAdmin = () => {
 
                     {/* 4. Priority */}
                     <td className="py-4 px-4 whitespace-nowrap">
-                      {renderPriorityBadge(order.priority)}
+                      {renderPriorityBadge(computeOrderWaitingPriority(order, priorityNowTick, bookings, storeOrders))}
                     </td>
 
                     {/* 5. Station */}
@@ -822,7 +968,7 @@ export const OrderManagementAdmin = () => {
 
                     {/* 6. Customer / Dishes */}
                     <td className="py-4 px-4 min-w-[190px]">
-                      <div className="font-bold text-[#33151C] leading-tight">{order.customer}</div>
+                      <div className="font-bold text-[#33151C] leading-tight truncate max-w-[210px]" title={order.customer}>{order.customer}</div>
                       <div className="text-[11px] text-[#7A6E71] truncate max-w-[210px] mt-0.5 font-normal" title={order.itemsSummary}>
                         {order.itemsSummary}
                       </div>
@@ -876,12 +1022,7 @@ export const OrderManagementAdmin = () => {
           - < 1 2 3 4 5 ... 19 >
           ========================================================
         */}
-        <div className="p-4 border-t border-[#EFE6DE] flex flex-wrap items-center justify-between gap-4 text-xs select-none">
-          
-          <div className="text-[#6C5A59] font-medium">
-            Showing 1 - 8 of 148 orders
-          </div>
-
+        <div className="p-4 border-t border-[#EFE6DE] flex flex-wrap items-center justify-end gap-4 text-xs select-none">
           <div className="flex items-center gap-1.5">
             {/* Prev button */}
             <button
@@ -996,10 +1137,10 @@ export const OrderManagementAdmin = () => {
       */}
       {detailsModalOpen && selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-2xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl border border-[#EFE6DE] shadow-2xl max-w-lg w-full overflow-hidden animate-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-3xl border border-[#EFE6DE] shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
             
             {/* Modal Header */}
-            <div className="bg-[#5B1123] text-white px-6 py-4 flex items-center justify-between">
+            <div className="bg-[#5B1123] text-white px-6 py-4 flex items-center justify-between shrink-0">
               <div>
                 <span className="text-[11px] font-medium text-white/80">Order Details</span>
                 <h3 className="text-xl font-bold tracking-tight">{selectedOrder.id}</h3>
@@ -1014,7 +1155,7 @@ export const OrderManagementAdmin = () => {
             </div>
 
             {/* Modal Content */}
-            <div className="p-6 space-y-5 text-xs text-[#33151C]">
+            <div className="p-6 space-y-5 text-xs text-[#33151C] overflow-y-auto">
               
               {/* Order Meta Pills */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-[#FAF4F0] border border-[#EFE6DE]">
@@ -1024,7 +1165,7 @@ export const OrderManagementAdmin = () => {
                 </div>
                 <div>
                   <span className="text-[10px] text-[#6C5A59] font-medium block">Priority</span>
-                  <div className="mt-0.5">{renderPriorityBadge(selectedOrder.priority)}</div>
+                  <div className="mt-0.5">{renderPriorityBadge(computeOrderWaitingPriority(selectedOrder, priorityNowTick, bookings, storeOrders))}</div>
                 </div>
                 <div>
                   <span className="text-[10px] text-[#6C5A59] font-medium block">Station</span>
@@ -1044,9 +1185,27 @@ export const OrderManagementAdmin = () => {
                     <p className="font-bold text-xs text-[#33151C]">{selectedOrder.customer}</p>
                     <p className="text-[11px] text-[#6C5A59]">{selectedOrder.phone}</p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-[#EDFDF4] text-[#10B981] font-bold text-[10px] border border-[#A7F3D0]">
-                    {selectedOrder.paymentStatus}
-                  </span>
+                  {renderPaymentStatusBadge(selectedOrder.paymentStatus)}
+                </div>
+              </div>
+
+              {/* Payment Status & Payment Method */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-[#6C5A59] uppercase tracking-wider">Payment Details</span>
+                <div className="p-3.5 rounded-2xl border border-[#EFE6DE] bg-[#FAF4F0]/60 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[10px] text-[#6C5A59] font-medium block mb-1">Payment Status</span>
+                      {renderPaymentStatusBadge(selectedOrder.paymentStatus)}
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[#6C5A59] font-medium block mb-1">Payment Method</span>
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-white text-[#33151C] font-bold text-[10px] border border-[#EFE6DE]">
+                        {selectedOrder.paymentMethod || 'Not Specified'}
+                      </span>
+                    </div>
+                  </div>
+
                 </div>
               </div>
 
@@ -1054,23 +1213,51 @@ export const OrderManagementAdmin = () => {
               <div className="space-y-1">
                 <span className="text-[11px] font-bold text-[#6C5A59] uppercase tracking-wider">Ordered Items</span>
                 <div className="rounded-xl border border-[#EFE6DE] divide-y divide-[#EFE6DE] overflow-hidden bg-white">
-                  {selectedOrder.items?.map((item, i) => (
-                    <div key={i} className="p-3 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded-md bg-[#FAF4F0] text-[#5B1123] font-bold text-xs flex items-center justify-center">
-                          {item.qty}x
-                        </span>
-                        <span className="font-semibold text-xs text-[#33151C]">{item.name}</span>
-                      </div>
-                      <span className="font-bold text-xs text-[#33151C]">₹{item.price * item.qty}</span>
-                    </div>
-                  ))}
+                  <div className="max-h-[136px] overflow-y-auto divide-y divide-[#EFE6DE]">
+                    {selectedOrder.items?.map((item, i) => {
+                      const isDishCancelled = String(item.status || '').toLowerCase() === 'cancelled';
+                      return (
+                        <div key={i} className={`p-3 flex items-center justify-between gap-2 ${isDishCancelled ? 'bg-[#FEF2F2]/60' : ''}`}>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="w-5 h-5 rounded-md bg-[#FAF4F0] text-[#5B1123] font-bold text-xs flex items-center justify-center shrink-0">
+                                {item.qty}x
+                              </span>
+                              <span className={`font-semibold text-xs ${isDishCancelled ? 'line-through text-[#9CA3AF]' : 'text-[#33151C]'}`}>
+                                {item.name}
+                              </span>
+                              {isDishCancelled && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+                                  Cancelled
+                                </span>
+                              )}
+                            </div>
+                            {isDishCancelled && item.cancelReason && (
+                              <p className="text-[11px] font-medium text-[#B91C1C] mt-0.5 pl-7">
+                                Reason: {item.cancelReason}
+                              </p>
+                            )}
+                          </div>
+                          <span className={`font-bold text-xs shrink-0 ${isDishCancelled ? 'line-through text-[#9CA3AF]' : 'text-[#33151C]'}`}>
+                            ₹{isDishCancelled ? 0 : item.price * item.qty}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                   <div className="p-3 bg-[#FAF4F0] flex items-center justify-between font-bold text-sm">
                     <span>Total Amount</span>
                     <span className="text-[#5B1123]">₹{selectedOrder.amount.toLocaleString()}</span>
                   </div>
                 </div>
               </div>
+
+              {selectedOrder.notes && (
+                <div className="p-3 rounded-xl bg-[#FFF8EB] border border-[#FDE68A] text-xs text-[#92400E]">
+                  <span className="font-bold uppercase tracking-wider text-[10px] block mb-0.5 text-[#B45309]">Customer Note</span>
+                  <span className="font-medium">{selectedOrder.notes}</span>
+                </div>
+              )}
 
               {/* Update Status Actions */}
               <div className="space-y-1.5 pt-1">
@@ -1096,7 +1283,7 @@ export const OrderManagementAdmin = () => {
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-3.5 bg-[#FAF4F0] border-t border-[#EFE6DE] flex items-center justify-end gap-2.5">
+            <div className="px-6 py-3.5 bg-[#FAF4F0] border-t border-[#EFE6DE] flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setDetailsModalOpen(false)}

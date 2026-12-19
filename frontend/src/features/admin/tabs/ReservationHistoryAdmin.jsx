@@ -24,8 +24,10 @@ import {
   Sparkles,
   Clock
 } from 'lucide-react';
+import { useAppStore } from '../../../store/store';
 
 export const ReservationHistoryAdmin = () => {
+  const { bookings = [] } = useAppStore();
   // -----------------------------------------------------------
   // FILTER & SEARCH STATES
   // -----------------------------------------------------------
@@ -182,17 +184,13 @@ export const ReservationHistoryAdmin = () => {
   ]);
 
   // -----------------------------------------------------------
-  // 4 TOP METRIC CARDS MATCHING IMAGE 1 EXACTLY
-  // Total Reservations: 246
-  // Completed: 198
-  // Cancelled: 32
-  // No Shows: 16
+  // 4 TOP METRIC CARDS (Real-time from historyList)
   // -----------------------------------------------------------
-  const metricCards = [
+  const metricCards = useMemo(() => [
     {
       key: 'All',
       label: 'Total Reservations',
-      count: '246',
+      count: historyList.length,
       icon: CalendarDays,
       bg: 'bg-[#FDF2F4]',
       text: 'text-[#5B1123]',
@@ -201,7 +199,7 @@ export const ReservationHistoryAdmin = () => {
     {
       key: 'Completed',
       label: 'Completed',
-      count: '198',
+      count: historyList.filter((h) => h.status === 'Completed').length,
       icon: CheckCircle2,
       bg: 'bg-[#DCFCE7]',
       text: 'text-[#16A34A]',
@@ -210,7 +208,7 @@ export const ReservationHistoryAdmin = () => {
     {
       key: 'Cancelled',
       label: 'Cancelled',
-      count: '32',
+      count: historyList.filter((h) => h.status === 'Cancelled').length,
       icon: XCircle,
       bg: 'bg-[#FEE2E2]',
       text: 'text-[#DC2626]',
@@ -219,13 +217,74 @@ export const ReservationHistoryAdmin = () => {
     {
       key: 'No Show',
       label: 'No Shows',
-      count: '16',
+      count: historyList.filter((h) => h.status === 'No Show').length,
       icon: UserX,
       bg: 'bg-[#FEF3C7]',
       text: 'text-[#D97706]',
       border: 'border-[#FDE68A]'
     }
-  ];
+  ], [historyList]);
+
+  useEffect(() => {
+    const storeList = Array.isArray(bookings) ? bookings : [];
+    let localAdminList = [];
+    try {
+      const saved = localStorage.getItem('lunar_admin_reservations_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) localAdminList = parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const combinedById = new Map();
+    localAdminList.forEach((item) => {
+      if (item?.id) combinedById.set(item.id, item);
+    });
+    storeList.forEach((b) => {
+      if (b?.id) combinedById.set(b.id, { ...(combinedById.get(b.id) || {}), ...b });
+    });
+
+    const archived = Array.from(combinedById.values()).filter((b) => {
+      const st = String(b.status || '').trim();
+      const paySt = String(b.paymentStatus || '').trim().toLowerCase();
+      return ['Completed', 'Cancelled', 'No Show'].includes(st) || paySt === 'paid';
+    });
+    if (archived.length === 0) return;
+
+    const mapped = archived.map((b) => {
+      const name = b.customerName || b.customer || 'Guest';
+      const parts = name.trim().split(/\s+/);
+      const initials = parts.length >= 2 ? `${parts[0][0]}${parts[1][0]}`.toUpperCase() : name.slice(0, 2).toUpperCase();
+      const resolvedStatus = ['Completed', 'Cancelled', 'No Show'].includes(b.status)
+        ? b.status
+        : (String(b.paymentStatus || '').toLowerCase() === 'paid' ? 'Completed' : (b.status || 'Completed'));
+      return {
+        id: b.bookingRef || b.id,
+        customer: name,
+        initials,
+        avatarBg: resolvedStatus === 'Completed' ? 'bg-[#DCFCE7]' : 'bg-[#FEE2E2]',
+        avatarText: resolvedStatus === 'Completed' ? 'text-[#15803D]' : 'text-[#DC2626]',
+        phone: b.contactNumber || b.contact || b.phone || '-',
+        email: b.email || '-',
+        dateTime: b.dateTime || [b.date, b.time].filter(Boolean).join(', ') || 'Today',
+        guests: Number(b.guestsCount || parseInt(b.guests, 10) || 2),
+        table: b.table || b.tableNo || 'T01',
+        diningArea: b.diningArea || b.diningPreference || 'Indoor',
+        status: resolvedStatus,
+        paymentStatus: resolvedStatus === 'Completed' ? 'Paid' : (b.paymentStatus || 'Pending'),
+        specialRequest: b.specialRequests || 'None',
+        bookingDuration: b.duration || '2 hours'
+      };
+    });
+
+    setHistoryList((prev) => {
+      const liveIds = new Set(mapped.map((m) => m.id));
+      const remaining = prev.filter((p) => !liveIds.has(p.id));
+      return [...mapped, ...remaining];
+    });
+  }, [bookings]);
 
   // -----------------------------------------------------------
   // FILTERING LOGIC
@@ -633,12 +692,12 @@ export const ReservationHistoryAdmin = () => {
                     </td>
 
                     {/* Customer with Circular Avatar Initials Badge */}
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
+                    <td className="py-3.5 px-4 overflow-hidden">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span className={`w-6 h-6 rounded-full ${item.avatarBg} ${item.avatarText} font-bold text-[10px] flex items-center justify-center shrink-0`}>
                           {item.initials}
                         </span>
-                        <span className="font-semibold text-[#33151C]">
+                        <span className="font-semibold text-[#33151C] truncate" title={item.customer}>
                           {item.customer}
                         </span>
                       </div>
@@ -697,12 +756,7 @@ export const ReservationHistoryAdmin = () => {
           - < 1 2 3 4 5 ... 31 >
           ========================================================
         */}
-        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-between gap-4 text-xs select-none">
-          
-          <div className="text-[#6C5A59] font-medium">
-            Showing 1 - 8 of 246 reservations
-          </div>
-
+        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-end gap-4 text-xs select-none">
           <div className="flex items-center gap-1.5">
             {/* Prev button */}
             <button

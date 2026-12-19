@@ -4,6 +4,8 @@ import { useAuth } from '../../hooks/useAuth';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import OrderPaymentModal from '../../components/common/OrderPaymentModal';
 import FoodTypeSymbol, { resolveDishIsVeg } from '../../components/common/FoodTypeSymbol';
+import { DISH_CUSTOMIZATION_OPTIONS, buildCustomizationText } from '../customer/menuCustomization';
+
 import {
   normalizeTableCode,
   readVerifiedQrSession,
@@ -11,6 +13,10 @@ import {
   writeOrderStage,
   readPaymentReceipt,
   writePaymentReceipt,
+  clearAllOrderFlowStorage,
+  markQrBookingDeactivated,
+  isQrBookingDeactivated,
+  DEACTIVATED_QR_KEY,
   ORDER_STAGE_KEY,
   QR_VERIFIED_KEY,
   QR_SELECTED_DISHES_KEY,
@@ -83,6 +89,240 @@ const STARTER_DISH_NAMES = new Set([
   'imperial steamed prawn dumplings'
 ]);
 
+export const CURATED_MENU_SECTIONS = [
+  {
+    id: 'main-course',
+    categoryType: 'Main Course',
+    title: 'Main Course',
+    subtitle: 'A selection of our signature Italian mains crafted to perfection.',
+    itemCount: '10 Items',
+    icon: Utensils,
+    image: '/menu-cat-mains.jpg',
+    imagePosition: 'left', // Alternating layout
+    columns: [
+      [
+        { name: 'Truffle Risotto', price: '₹420.00', priceNum: 420.00, veg: true },
+        { name: 'Slow-Cooked Osso Buco', price: '₹560.00', priceNum: 560.00, veg: false },
+        { name: 'Fettuccine Alfredo', price: '₹380.00', priceNum: 380.00, veg: true },
+        { name: 'Spaghetti Carbonara', price: '₹360.00', priceNum: 360.00, veg: false },
+        { name: 'Lasagna Bolognese', price: '₹400.00', priceNum: 400.00, veg: false },
+      ],
+      [
+        { name: 'Chicken Milanese', price: '₹380.00', priceNum: 380.00, veg: false },
+        { name: 'Seafood Risotto', price: '₹480.00', priceNum: 480.00, veg: false },
+        { name: 'Grilled Salmon', price: '₹520.00', priceNum: 520.00, veg: false },
+        { name: 'Eggplant Parmigiana', price: '₹340.00', priceNum: 340.00, veg: true },
+        { name: 'Margherita Pizza', price: '₹320.00', priceNum: 320.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'vegetarian',
+    categoryType: 'Vegetarian',
+    title: 'Vegetarian',
+    subtitle: 'Fresh, vibrant and flavorful plant-based culinary creations.',
+    itemCount: '6 Items',
+    icon: Leaf,
+    image: '/menu-cat-vegetarian.jpg',
+    imagePosition: 'right', // Alternating layout
+    columns: [
+      [
+        { name: 'Caprese Salad', price: '₹240.00', priceNum: 240.00, veg: true },
+        { name: 'Mediterranean Salad', price: '₹260.00', priceNum: 260.00, veg: true },
+        { name: 'Vegetable Risotto', price: '₹380.00', priceNum: 380.00, veg: true },
+      ],
+      [
+        { name: 'Garden Fresh Pasta', price: '₹320.00', priceNum: 320.00, veg: true },
+        { name: 'Stuffed Mushrooms', price: '₹280.00', priceNum: 280.00, veg: true },
+        { name: 'Grilled Vegetables Platter', price: '₹310.00', priceNum: 310.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'italian',
+    categoryType: 'Italian',
+    title: 'Italian',
+    subtitle: 'Traditional wood-fired stone-baked Italian artisanal pizzas.',
+    itemCount: '6 Items',
+    icon: Pizza,
+    image: 'https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'left', // Alternating layout
+    columns: [
+      [
+        { name: 'Margherita Pizza', price: '₹320.00', priceNum: 320.00, veg: true },
+        { name: 'Truffle Pizza', price: '₹480.00', priceNum: 480.00, veg: true },
+        { name: 'Prosciutto Pizza', price: '₹420.00', priceNum: 420.00, veg: false },
+      ],
+      [
+        { name: 'Quattro Formaggi', price: '₹390.00', priceNum: 390.00, veg: true },
+        { name: 'Diavola Pizza', price: '₹410.00', priceNum: 410.00, veg: false },
+        { name: 'Vegetariana Pizza', price: '₹350.00', priceNum: 350.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'desserts',
+    categoryType: 'Desserts',
+    title: 'Desserts',
+    subtitle: 'End your meal on a sweet note.',
+    itemCount: '5 Items',
+    icon: Cake,
+    image: '/menu-cat-desserts.jpg',
+    imagePosition: 'right', // Alternating layout
+    columns: [
+      [
+        { name: 'Tiramisu alla Lunar', price: '₹280.00', priceNum: 280.00, veg: true },
+        { name: 'Panna Cotta', price: '₹240.00', priceNum: 240.00, veg: true },
+        { name: 'Chocolate Fondant', price: '₹290.00', priceNum: 290.00, veg: true },
+      ],
+      [
+        { name: 'Affogato', price: '₹190.00', priceNum: 190.00, veg: true },
+        { name: 'Gelato (Assorted)', price: '₹160.00', priceNum: 160.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'wine-beverages',
+    categoryType: 'Wine & Beverages',
+    title: 'Wine & Beverages',
+    subtitle: 'A curated selection to perfectly complement your meal.',
+    itemCount: '8 Items',
+    icon: Wine,
+    image: '/menu-cat-wine.jpg',
+    imagePosition: 'left', // Alternating layout
+    columns: [
+      [
+        { name: 'Chianti Classico', price: '₹650.00', priceNum: 650.00, veg: true },
+        { name: 'Pinot Grigio', price: '₹580.00', priceNum: 580.00, veg: true },
+        { name: 'Prosecco', price: '₹520.00', priceNum: 520.00, veg: true },
+        { name: 'Sangiovese', price: '₹610.00', priceNum: 610.00, veg: true },
+      ],
+      [
+        { name: 'Merlot', price: '₹590.00', priceNum: 590.00, veg: true },
+        { name: 'Chardonnay', price: '₹570.00', priceNum: 570.00, veg: true },
+        { name: 'Espresso', price: '₹120.00', priceNum: 120.00, veg: true },
+        { name: 'Cappuccino', price: '₹150.00', priceNum: 150.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'combo',
+    categoryType: 'Combo',
+    title: 'Combo',
+    subtitle: 'Value-packed meal pairings, burgers, pizzas and sharing combo feasts.',
+    itemCount: '6 Items',
+    icon: Boxes,
+    image: 'https://images.unsplash.com/photo-1550966871-3ed3cdb5ed0c?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'right', // Alternating layout
+    columns: [
+      [
+        { name: 'Pizza & Pasta Combo', price: '₹449.00', priceNum: 449.00, veg: true },
+        { name: 'Burger & Fries Combo', price: '₹349.00', priceNum: 349.00, veg: false },
+        { name: 'Pasta & Drink Combo', price: '₹329.00', priceNum: 329.00, veg: true },
+      ],
+      [
+        { name: 'Pizza & Drink Combo', price: '₹399.00', priceNum: 399.00, veg: true },
+        { name: 'Family Feast Combo', price: '₹899.00', priceNum: 899.00, veg: false },
+        { name: "Chef's Special Combo", price: '₹749.00', priceNum: 749.00, veg: false },
+      ]
+    ]
+  },
+  {
+    id: 'promo',
+    categoryType: 'Promo',
+    title: 'Promo',
+    subtitle: 'Exclusive seasonal specials, tasting flights, and limited-time offers.',
+    itemCount: '6 Items',
+    icon: BadgePercent,
+    image: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'left', // Alternating layout
+    columns: [
+      [
+        { name: 'Lunch Special Combo', price: '₹399.00', priceNum: 399.00, veg: true },
+        { name: 'Dinner Delight Combo', price: '₹599.00', priceNum: 599.00, veg: false },
+        { name: 'Family Feast Combo', price: '₹999.00', priceNum: 999.00, veg: false },
+      ],
+      [
+        { name: 'Weekend Brunch Offer', price: '₹449.00', priceNum: 449.00, veg: true },
+        { name: 'Couple Special Combo', price: '₹799.00', priceNum: 799.00, veg: false },
+        { name: 'Celebration Combo', price: '₹1299.00', priceNum: 1299.00, veg: false },
+      ]
+    ]
+  },
+  {
+    id: 'american',
+    categoryType: 'American',
+    title: 'American',
+    subtitle: 'USDA Prime dry-aged steaks, artisan burgers, and smoked cutlets.',
+    itemCount: '4 Items',
+    icon: Flame,
+    image: 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'right', // Alternating layout
+    columns: [
+      [
+        { name: 'Prime Espresso Dry-Aged Ribeye', price: '₹850.00', priceNum: 850.00, veg: false },
+        { name: 'Lunar Double Wagyu Smash Burger', price: '₹450.00', priceNum: 450.00, veg: false },
+      ],
+      [
+        { name: 'Rosemary Glazed Colorado Lamb', price: '₹690.00', priceNum: 690.00, veg: false },
+        { name: 'Truffle Parmesan Hand-Cut Fries', price: '₹220.00', priceNum: 220.00, veg: true },
+      ]
+    ]
+  },
+  {
+    id: 'japanese',
+    categoryType: 'Japanese',
+    title: 'Japanese',
+    subtitle: 'Mastercrafted sushi rolls and umami-rich Robata specialties.',
+    itemCount: '4 Items',
+    icon: Fish,
+    image: 'https://images.unsplash.com/photo-1579871494447-9811cf80d66c?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'left', // Alternating layout
+    columns: [
+      [
+        { name: 'Hokkaido Truffle Salmon Aburi Roll', price: '₹490.00', priceNum: 490.00, veg: false },
+        { name: 'Miso Glazed Chilean Sea Bass', price: '₹680.00', priceNum: 680.00, veg: false },
+      ],
+      [
+        { name: 'Crispy Wagyu Beef Tataki', price: '₹550.00', priceNum: 550.00, veg: false },
+        { name: 'Edomae Unagi & Ikura Don', price: '₹580.00', priceNum: 580.00, veg: false },
+      ]
+    ]
+  },
+  {
+    id: 'chinese',
+    categoryType: 'Chinese',
+    title: 'Chinese',
+    subtitle: 'Artisan dumplings, handmade noodles, and slow-roasted duck.',
+    itemCount: '4 Items',
+    icon: Soup,
+    image: 'https://images.unsplash.com/photo-1541696432-82c6da8ce7bf?auto=format&fit=crop&w=800&q=80',
+    imagePosition: 'right', // Alternating layout
+    columns: [
+      [
+        { name: 'Artisan Truffle Xiao Long Bao', price: '₹360.00', priceNum: 360.00, veg: false },
+        { name: 'Crispy Szechuan Chili Duck Bao', price: '₹480.00', priceNum: 480.00, veg: false },
+      ],
+      [
+        { name: 'Imperial Steamed Prawn Dumplings', price: '₹340.00', priceNum: 340.00, veg: false },
+        { name: 'Wok-Tossed Wagyu in Black Pepper', price: '₹640.00', priceNum: 640.00, veg: false },
+      ]
+    ]
+  }
+];
+
+export const PUBLIC_MENU_DISHES = CURATED_MENU_SECTIONS.flatMap((sec, secIdx) =>
+  [...(sec.columns?.[0] || []), ...(sec.columns?.[1] || [])].map((dish, dishIdx) => ({
+    id: `menu-${secIdx}-${dishIdx}`,
+    name: dish.name,
+    price: Number(dish.priceNum) || 0,
+    veg: Boolean(dish.veg),
+    category: sec.categoryType || sec.title,
+    subcategory: sec.title,
+    available: true,
+  }))
+);
+
 export const MenuPage = () => {
   const { currentUser, isAuthenticated } = useAuth();
   const navigate = useNavigate();
@@ -90,11 +330,39 @@ export const MenuPage = () => {
     bookings,
     sessions,
     orders,
+    payments = [],
+    refreshOrders,
+    refreshPayments,
+    refreshBookings,
     startTableSession,
     placeOrder,
     updateOrderItems,
-    settleSessionPayment
+    settleSessionPayment,
+    updateBooking,
+    validateTableQR,
+    submitOrderPayment
   } = useAppStore();
+
+  const [qrSyncTick, setQrSyncTick] = useState(0);
+
+  useEffect(() => {
+    refreshOrders?.();
+    refreshPayments?.();
+    refreshBookings?.();
+
+    const bump = () => setQrSyncTick((t) => t + 1);
+    const onStorage = (e) => {
+      if (!e.key || e.key === DEACTIVATED_QR_KEY || e.key === 'lunar_pending_dishes' || e.key.startsWith('lunar_ordered_dishes_')) {
+        bump();
+      }
+    };
+    window.addEventListener('lunar-qr-deactivated', bump);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-qr-deactivated', bump);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [foodTypeFilter, setFoodTypeFilter] = useState('All');
@@ -121,6 +389,8 @@ export const MenuPage = () => {
     return qr ? readPaymentReceipt(qr) : null;
   });
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [customizingDish, setCustomizingDish] = useState(null);
+  const [customizationDropdownOpen, setCustomizationDropdownOpen] = useState(false);
   const [orderToast, setOrderToast] = useState(null);
   const [qrBanner, setQrBanner] = useState(null);
 
@@ -147,16 +417,77 @@ export const MenuPage = () => {
   // Active (Confirmed / Checked-In) bookings belonging to the logged-in user
   const userActiveBookings = useMemo(() => {
     if (!isAuthenticated || !currentUser || !Array.isArray(bookings)) return [];
+    const paidOrderIds = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.orderId)
+        .map((p) => String(p.orderId))
+    );
+    const paidBookingIds = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.bookingId)
+        .map((p) => String(p.bookingId))
+    );
+    const paidTables = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.tableNumber)
+        .map((p) => normalizeTableCode(p.tableNumber))
+    );
+    const todayDateKey = (() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    })();
+    const isOrderFromToday = (o) => {
+      const raw = o?.updatedAt || o?.createdAt;
+      if (!raw) return true;
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return true;
+      const dk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return dk >= todayDateKey;
+    };
+    const allOrders = Array.isArray(orders) ? orders : [];
     return bookings.filter((b) => {
       const status = (b.status || '').toLowerCase();
       if (status === 'cancelled' || status === 'completed') return false;
+      if (isQrBookingDeactivated(b.id)) return false;
+      if (String(b.notes || '').toLowerCase().includes('dining order payment completed')) return false;
+      const bTable = normalizeTableCode(b.table || b.tableNo);
+      const bIsPaid = String(b.paymentStatus || '').toLowerCase() === 'paid' || paidBookingIds.has(String(b.id));
+      const linkedOrders = allOrders
+        .filter((o) => {
+          const oTable = normalizeTableCode(o.tableNumber || o.table);
+          return (
+            (o.reservationId && o.reservationId === b.id) ||
+            (o.bookingId && o.bookingId === b.id) ||
+            (bTable && oTable && oTable === bTable)
+          );
+        })
+        .sort((a, x) => Date.parse(x.updatedAt || x.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0));
+      const hasOpenOrder = linkedOrders.some((o) => {
+        const st = String(o.status || '').toLowerCase();
+        const pSt = String(o.paymentStatus || '').toLowerCase();
+        return isOrderFromToday(o) && st !== 'cancelled' && st !== 'rejected' && st !== 'completed' && pSt !== 'paid';
+      });
+      const latestLinkedOrder = linkedOrders[0] || null;
+      const latestIsCompleted =
+        latestLinkedOrder && String(latestLinkedOrder.status || '').toLowerCase() === 'completed';
+      const hasCompletedPaidOrder = linkedOrders.some((o) => {
+        const st = String(o.status || '').toLowerCase();
+        const oTable = normalizeTableCode(o.tableNumber || o.table);
+        const isPaid =
+          String(o.paymentStatus || '').toLowerCase() === 'paid' ||
+          (o.id && paidOrderIds.has(String(o.id))) ||
+          bIsPaid ||
+          (oTable && paidTables.has(oTable));
+        return st === 'completed' && isPaid;
+      });
+      if ((hasCompletedPaidOrder || latestIsCompleted) && !hasOpenOrder) return false;
       return (
         (b.userId && b.userId === currentUser.id) ||
         (currentUser.email && b.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
         (currentUser.name && b.customerName?.toLowerCase() === currentUser.name.toLowerCase())
       );
     });
-  }, [isAuthenticated, currentUser, bookings]);
+  }, [isAuthenticated, currentUser, bookings, orders, payments, qrSyncTick]);
 
   const primaryBooking = userActiveBookings[0] || null;
   const primaryBookedTable = normalizeTableCode(primaryBooking?.table || primaryBooking?.tableNo);
@@ -177,9 +508,15 @@ export const MenuPage = () => {
     }
 
     if (userActiveBookings.length === 0) {
+      clearAllOrderFlowStorage();
+      setVerifiedQrSession(null);
+      setSelectedDishes([]);
+      setPlacedDishNames(new Set());
+      setOrderStage('selecting');
+      setPaymentReceipt(null);
       setQrBanner({
         type: 'need_booking',
-        message: `You scanned Table ${tableParam}, but you do not have an active table booking. Please book a table first.`
+        message: `This QR code is deactivated or no active booking was found for Table ${tableParam}. Please book a table first.`
       });
       return;
     }
@@ -207,15 +544,33 @@ export const MenuPage = () => {
       return;
     }
 
-    const verifiedPayload = {
-      userId: currentUser.id,
-      tableNo: tableParam,
-      bookingId: matchedBooking.id
+    let cancelled = false;
+    const verifyWithServer = async () => {
+      if (validateTableQR) {
+        const res = await validateTableQR(tableParam, `${matchedBooking.id}-QR-${tableParam}`);
+        if (cancelled) return;
+        if (res && !res.fallback && res.ok === false) {
+          setQrBanner({
+            type: 'qr_invalid',
+            message: res.error || 'This table QR code is inactive or outside the reservation window.'
+          });
+          return;
+        }
+      }
+
+      const verifiedPayload = {
+        userId: currentUser.id,
+        tableNo: tableParam,
+        bookingId: matchedBooking.id
+      };
+      sessionStorage.setItem('lunar_qr_verified', JSON.stringify(verifiedPayload));
+      sessionStorage.setItem('lunar_active_table', tableParam);
+      setVerifiedQrSession(verifiedPayload);
+      setQrBanner(null);
     };
-    sessionStorage.setItem('lunar_qr_verified', JSON.stringify(verifiedPayload));
-    sessionStorage.setItem('lunar_active_table', tableParam);
-    setVerifiedQrSession(verifiedPayload);
-    setQrBanner(null);
+
+    verifyWithServer();
+    return () => { cancelled = true; };
   }, [isQrScan, tableParam, isAuthenticated, currentUser, userActiveBookings, primaryBookedTable, verifiedQrSession]);
 
   // Clear local QR verification if user logs out or switches account
@@ -241,20 +596,137 @@ export const MenuPage = () => {
     }
   }, [isAuthenticated, currentUser, verifiedQrSession]);
 
-  // Verified booking & table only exist after scanning the QR code of the booked table
-  const verifiedBooking = useMemo(() => {
-    if (!isAuthenticated || !currentUser || !verifiedQrSession) return null;
-    if (verifiedQrSession.userId !== currentUser.id) return null;
+  // If the logged-in customer already has an active dining order for their booked table,
+  // keep ordering unlocked so they are not asked to scan the table QR code again.
+  const bookingWithActiveOrder = useMemo(() => {
+    if (!isAuthenticated || !currentUser || userActiveBookings.length === 0) return null;
+    const dNow = new Date();
+    const todayKey = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
+    const activeOrders = Array.isArray(orders) ? orders : [];
     return (
-      userActiveBookings.find(
+      userActiveBookings.find((b) => {
+        const bTable = normalizeTableCode(b.table || b.tableNo);
+        return activeOrders.some((o) => {
+          const st = String(o.status || '').toLowerCase();
+          const pSt = String(o.paymentStatus || '').toLowerCase();
+          if (st === 'cancelled' || st === 'rejected' || st === 'completed' || pSt === 'paid') return false;
+          const rawDate = o.updatedAt || o.createdAt;
+          if (rawDate) {
+            const od = new Date(rawDate);
+            if (!Number.isNaN(od.getTime())) {
+              const ok = `${od.getFullYear()}-${String(od.getMonth() + 1).padStart(2, '0')}-${String(od.getDate()).padStart(2, '0')}`;
+              if (ok < todayKey) return false;
+            }
+          }
+          const oTable = normalizeTableCode(o.tableNumber || o.table);
+          return (
+            (o.reservationId && o.reservationId === b.id) ||
+            (o.bookingId && o.bookingId === b.id) ||
+            (bTable && oTable && oTable === bTable)
+          );
+        });
+      }) || null
+    );
+  }, [isAuthenticated, currentUser, userActiveBookings, orders]);
+
+  useEffect(() => {
+    if (verifiedQrSession || !isAuthenticated || !currentUser || !bookingWithActiveOrder) return;
+    const tableNo = normalizeTableCode(bookingWithActiveOrder.table || bookingWithActiveOrder.tableNo);
+    if (!tableNo) return;
+    const restoredPayload = {
+      userId: currentUser.id,
+      tableNo,
+      bookingId: bookingWithActiveOrder.id
+    };
+    try {
+      sessionStorage.setItem(QR_VERIFIED_KEY, JSON.stringify(restoredPayload));
+      sessionStorage.setItem('lunar_active_table', tableNo);
+    } catch {}
+    setVerifiedQrSession(restoredPayload);
+  }, [verifiedQrSession, isAuthenticated, currentUser, bookingWithActiveOrder]);
+
+  // Deactivate QR & clear old selected dishes once the table's order is Completed & Paid
+  useEffect(() => {
+    if (!verifiedQrSession || !isAuthenticated || !currentUser) return;
+    const qrTable = normalizeTableCode(verifiedQrSession.tableNo);
+    const qrBookingId = verifiedQrSession.bookingId;
+    const paidOrderIds = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.orderId)
+        .map((p) => String(p.orderId))
+    );
+    const paidBookingIds = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.bookingId)
+        .map((p) => String(p.bookingId))
+    );
+    const paidTables = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.tableNumber)
+        .map((p) => normalizeTableCode(p.tableNumber))
+    );
+    const matchingBooking = (Array.isArray(bookings) ? bookings : []).find((b) => b.id === qrBookingId);
+    const bookingIsPaid =
+      String(matchingBooking?.paymentStatus || '').toLowerCase() === 'paid' ||
+      (qrBookingId && paidBookingIds.has(String(qrBookingId)));
+    const matchingOrders = (Array.isArray(orders) ? orders : []).filter((o) => {
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      return (
+        (qrBookingId && (o.reservationId === qrBookingId || o.bookingId === qrBookingId)) ||
+        (qrTable && oTable && oTable === qrTable)
+      );
+    });
+    const hasOpenOrder = matchingOrders.some((o) => {
+      const st = String(o.status || '').toLowerCase();
+      return st !== 'cancelled' && st !== 'rejected' && st !== 'completed';
+    });
+    const hasCompletedPaidOrder = matchingOrders.some((o) => {
+      const st = String(o.status || '').toLowerCase();
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      const isPaid =
+        String(o.paymentStatus || '').toLowerCase() === 'paid' ||
+        (o.id && paidOrderIds.has(String(o.id))) ||
+        bookingIsPaid ||
+        (oTable && paidTables.has(oTable));
+      return st === 'completed' && isPaid;
+    });
+    const isBookingCompleted =
+      matchingBooking &&
+      (String(matchingBooking.status || '').toLowerCase() === 'completed' ||
+        String(matchingBooking.notes || '').toLowerCase().includes('dining order payment completed'));
+
+    if (!hasOpenOrder && (hasCompletedPaidOrder || isBookingCompleted || isQrBookingDeactivated(qrBookingId))) {
+      markQrBookingDeactivated({ bookingId: qrBookingId, tableNo: qrTable });
+      clearAllOrderFlowStorage();
+      hydratedScopeKeyRef.current = '';
+      setVerifiedQrSession(null);
+      setSelectedDishes([]);
+      setPlacedDishNames(new Set());
+      setOrderStage('selecting');
+      setPaymentReceipt(null);
+      if (isQrScan) {
+        navigate('/menu', { replace: true });
+      }
+    }
+  }, [isQrScan, verifiedQrSession, isAuthenticated, currentUser, orders, payments, bookings, navigate, qrSyncTick]);
+
+  // Verified booking & table exist after scanning QR code OR when an active order already exists for the booking
+  const verifiedBooking = useMemo(() => {
+    if (!isAuthenticated || !currentUser) return null;
+    if (verifiedQrSession && verifiedQrSession.userId === currentUser.id) {
+      const matched = userActiveBookings.find(
         (b) =>
           b.id === verifiedQrSession.bookingId ||
           normalizeTableCode(b.table || b.tableNo) === verifiedQrSession.tableNo
-      ) || null
-    );
-  }, [isAuthenticated, currentUser, verifiedQrSession, userActiveBookings]);
+      );
+      if (matched) return matched;
+    }
+    return bookingWithActiveOrder;
+  }, [isAuthenticated, currentUser, verifiedQrSession, userActiveBookings, bookingWithActiveOrder]);
 
-  const activeTable = verifiedBooking ? verifiedQrSession.tableNo : null;
+  const activeTable = verifiedBooking
+    ? (verifiedQrSession?.tableNo || normalizeTableCode(verifiedBooking.table || verifiedBooking.tableNo))
+    : null;
   const canOrder = Boolean(isAuthenticated && verifiedBooking && activeTable);
 
   const currentFlowScope = useMemo(
@@ -281,23 +753,92 @@ export const MenuPage = () => {
     } catch (e) {}
   };
 
+  const hydratedScopeKeyRef = useRef('');
+
   // Restore previously selected/ordered dishes and stage if user returns to Menu from My Order
   useEffect(() => {
-    if (!currentFlowScope) return;
+    if (!currentFlowScope) {
+      hydratedScopeKeyRef.current = '';
+      if (selectedDishes.length > 0) setSelectedDishes([]);
+      if (placedDishNames.size > 0) setPlacedDishNames(new Set());
+      return;
+    }
+    const scopeKey = `${currentFlowScope.userId}:${currentFlowScope.bookingId}:${currentFlowScope.tableNo}`;
+    if (hydratedScopeKeyRef.current === scopeKey) return;
+
     const restored = readStoredSelectedDishes(
       currentFlowScope.userId,
       currentFlowScope.bookingId,
       currentFlowScope.tableNo
     );
-    if (restored) {
+    const activeOrders = Array.isArray(orders) ? orders : [];
+    const matchingOrder = activeOrders.find((o) => {
+      const st = String(o.status || '').toLowerCase();
+      const pSt = String(o.paymentStatus || '').toLowerCase();
+      if (st === 'cancelled' || st === 'rejected' || st === 'completed' || pSt === 'paid') return false;
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      return (
+        (o.reservationId && o.reservationId === currentFlowScope.bookingId) ||
+        (o.bookingId && o.bookingId === currentFlowScope.bookingId) ||
+        (currentFlowScope.tableNo && oTable && oTable === currentFlowScope.tableNo)
+      );
+    });
+
+    if (restored && restored.length > 0) {
       setSelectedDishes(restored);
+      if (matchingOrder?.items?.length) {
+        setPlacedDishNames(new Set(matchingOrder.items.map((d) => String(d.name || '').toLowerCase())));
+        try {
+          if (!sessionStorage.getItem(QR_ORDER_ID_KEY)) {
+            sessionStorage.setItem(QR_ORDER_ID_KEY, matchingOrder.id);
+          }
+        } catch {}
+      }
+      hydratedScopeKeyRef.current = scopeKey;
+    } else if (matchingOrder && Array.isArray(matchingOrder.items) && matchingOrder.items.length > 0) {
+      const hydratedItems = matchingOrder.items.map((item) => {
+        const priceNum = Number(item.price) || 0;
+        const qty = Math.max(1, Number(item.qty) || 1);
+        return {
+          name: item.name,
+          price: `₹${priceNum.toFixed(2)}`,
+          priceNum,
+          basePriceNum: priceNum,
+          veg: item.veg === true || resolveDishIsVeg(item.name, item.veg),
+          category: item.category || '',
+          qty,
+          customizationPreset: 'Standard',
+          customNote: '',
+          customization: item.customization || ''
+        };
+      });
+      setSelectedDishes(hydratedItems);
+      setPlacedDishNames(new Set(hydratedItems.map((d) => String(d.name || '').toLowerCase())));
+      persistSelectedDishes(hydratedItems);
+      syncPendingDishesStorage(hydratedItems);
+      try {
+        sessionStorage.setItem(QR_ORDER_ID_KEY, matchingOrder.id);
+      } catch {}
+      hydratedScopeKeyRef.current = scopeKey;
+    } else if (activeOrders.length > 0) {
+      hydratedScopeKeyRef.current = scopeKey;
     }
-    setOrderStage(readOrderStage(currentFlowScope));
+
+    const storedStage = readOrderStage(currentFlowScope);
+    if (storedStage && storedStage !== 'selecting') {
+      setOrderStage(storedStage);
+    } else {
+      setOrderStage('selecting');
+    }
     setPaymentReceipt(readPaymentReceipt(currentFlowScope));
-  }, [currentFlowScope]);
+  }, [currentFlowScope, orders]);
+
+  const getSelectedDishItem = (dishName) => {
+    return selectedDishes.find((d) => d.name.toLowerCase() === dishName.toLowerCase()) || null;
+  };
 
   const getSelectedQty = (dishName) => {
-    const found = selectedDishes.find((d) => d.name.toLowerCase() === dishName.toLowerCase());
+    const found = getSelectedDishItem(dishName);
     return found ? found.qty : 0;
   };
 
@@ -326,245 +867,332 @@ export const MenuPage = () => {
       setTimeout(checkScroll, 320);
     }
   };
-  const categories = [
-    { id: 'All', label: 'All', icon: LayoutGrid },
-    { id: 'Main Course', label: 'Main Course', icon: Utensils },
-    { id: 'Vegetarian', label: 'Vegetarian', icon: Leaf },
-    { id: 'Beverages', label: 'Beverages', icon: Wine },
-    { id: 'Italian', label: 'Italian', icon: Pizza },
-    { id: 'American', label: 'American', icon: Flame },
-    { id: 'Japanese', label: 'Japanese', icon: Fish },
-    { id: 'Chinese', label: 'Chinese', icon: Soup },
-    { id: 'Desserts', label: 'Desserts', icon: Cake },
-    { id: 'Combo', label: 'Combo', icon: Boxes },
-    { id: 'Promo', label: 'Promo', icon: BadgePercent },
-  ];
+  const [adminCategories, setAdminCategories] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lunar_admin_categories_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    const syncAdminCats = () => {
+      try {
+        const saved = localStorage.getItem('lunar_admin_categories_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) setAdminCategories(parsed);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'lunar_admin_categories_v1' || e.key === 'lunar_admin_deleted_categories_v1') {
+        syncAdminCats();
+      }
+    };
+    window.addEventListener('lunar-categories-updated', syncAdminCats);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-categories-updated', syncAdminCats);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const categories = useMemo(() => {
+    const baseTabs = [
+      { id: 'All', label: 'All', icon: LayoutGrid },
+      { id: 'Main Course', label: 'Main Course', icon: Utensils },
+      { id: 'Vegetarian', label: 'Vegetarian', icon: Leaf },
+      { id: 'Beverages', label: 'Beverages', icon: Wine },
+      { id: 'Italian', label: 'Italian', icon: Pizza },
+      { id: 'American', label: 'American', icon: Flame },
+      { id: 'Japanese', label: 'Japanese', icon: Fish },
+      { id: 'Chinese', label: 'Chinese', icon: Soup },
+      { id: 'Desserts', label: 'Desserts', icon: Cake },
+      { id: 'Combo', label: 'Combo', icon: Boxes },
+      { id: 'Promo', label: 'Promo', icon: BadgePercent },
+    ];
+    let deletedCats = new Set();
+    try {
+      const dRaw = JSON.parse(localStorage.getItem('lunar_admin_deleted_categories_v1') || '[]');
+      if (Array.isArray(dRaw)) deletedCats = new Set(dRaw.map((n) => String(n || '').trim().toLowerCase()));
+    } catch {}
+    const inactiveCats = new Set(
+      (adminCategories || [])
+        .filter((c) => c.status !== 'Active')
+        .map((c) => String(c.name || '').trim().toLowerCase())
+    );
+    const filteredBase = baseTabs.filter((t) => {
+      if (t.id === 'All') return true;
+      const k = t.id.toLowerCase();
+      return !deletedCats.has(k) && !inactiveCats.has(k);
+    });
+    const existingIds = new Set(filteredBase.map((t) => t.id.toLowerCase()));
+    (adminCategories || [])
+      .filter((c) => c.status === 'Active' && c.name && !deletedCats.has(String(c.name).trim().toLowerCase()))
+      .forEach((c) => {
+        const k = String(c.name).trim().toLowerCase();
+        if (!existingIds.has(k)) {
+          existingIds.add(k);
+          filteredBase.push({ id: c.name, label: c.name, icon: Utensils });
+        }
+      });
+    return filteredBase;
+  }, [adminCategories]);
 
   // ========================================================
   // DIV 3: CURATED CATEGORY CARDS (All cards visible on 'All', Appetizers Removed)
   // All prices in Indian Rupee (₹)
   // ========================================================
-  const curatedSections = [
-    {
-      id: 'main-course',
-      categoryType: 'Main Course',
-      title: 'Main Course',
-      subtitle: 'A selection of our signature Italian mains crafted to perfection.',
-      itemCount: '10 Items',
-      icon: Utensils,
-      image: '/menu-cat-mains.jpg',
-      imagePosition: 'left', // Alternating layout
-      columns: [
-        [
-          { name: 'Truffle Risotto', price: '₹420.00', priceNum: 420.00, veg: true },
-          { name: 'Slow-Cooked Osso Buco', price: '₹560.00', priceNum: 560.00, veg: false },
-          { name: 'Fettuccine Alfredo', price: '₹380.00', priceNum: 380.00, veg: true },
-          { name: 'Spaghetti Carbonara', price: '₹360.00', priceNum: 360.00, veg: false },
-          { name: 'Lasagna Bolognese', price: '₹400.00', priceNum: 400.00, veg: false },
-        ],
-        [
-          { name: 'Chicken Milanese', price: '₹380.00', priceNum: 380.00, veg: false },
-          { name: 'Seafood Risotto', price: '₹480.00', priceNum: 480.00, veg: false },
-          { name: 'Grilled Salmon', price: '₹520.00', priceNum: 520.00, veg: false },
-          { name: 'Eggplant Parmigiana', price: '₹340.00', priceNum: 340.00, veg: true },
-          { name: 'Margherita Pizza', price: '₹320.00', priceNum: 320.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'vegetarian',
-      categoryType: 'Vegetarian',
-      title: 'Vegetarian',
-      subtitle: 'Fresh, vibrant and flavorful plant-based culinary creations.',
-      itemCount: '6 Items',
-      icon: Leaf,
-      image: '/menu-cat-vegetarian.jpg',
-      imagePosition: 'right', // Alternating layout
-      columns: [
-        [
-          { name: 'Caprese Salad', price: '₹240.00', priceNum: 240.00, veg: true },
-          { name: 'Mediterranean Salad', price: '₹260.00', priceNum: 260.00, veg: true },
-          { name: 'Vegetable Risotto', price: '₹380.00', priceNum: 380.00, veg: true },
-        ],
-        [
-          { name: 'Garden Fresh Pasta', price: '₹320.00', priceNum: 320.00, veg: true },
-          { name: 'Stuffed Mushrooms', price: '₹280.00', priceNum: 280.00, veg: true },
-          { name: 'Grilled Vegetables Platter', price: '₹310.00', priceNum: 310.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'italian',
-      categoryType: 'Italian',
-      title: 'Italian',
-      subtitle: 'Traditional wood-fired stone-baked Italian artisanal pizzas.',
-      itemCount: '6 Items',
-      icon: Pizza,
-      image: 'https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'left', // Alternating layout
-      columns: [
-        [
-          { name: 'Margherita Pizza', price: '₹320.00', priceNum: 320.00, veg: true },
-          { name: 'Truffle Pizza', price: '₹480.00', priceNum: 480.00, veg: true },
-          { name: 'Prosciutto Pizza', price: '₹420.00', priceNum: 420.00, veg: false },
-        ],
-        [
-          { name: 'Quattro Formaggi', price: '₹390.00', priceNum: 390.00, veg: true },
-          { name: 'Diavola Pizza', price: '₹410.00', priceNum: 410.00, veg: false },
-          { name: 'Vegetariana Pizza', price: '₹350.00', priceNum: 350.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'desserts',
-      categoryType: 'Desserts',
-      title: 'Desserts',
-      subtitle: 'End your meal on a sweet note.',
-      itemCount: '5 Items',
-      icon: Cake,
-      image: '/menu-cat-desserts.jpg',
-      imagePosition: 'right', // Alternating layout
-      columns: [
-        [
-          { name: 'Tiramisu alla Lunar', price: '₹280.00', priceNum: 280.00, veg: true },
-          { name: 'Panna Cotta', price: '₹240.00', priceNum: 240.00, veg: true },
-          { name: 'Chocolate Fondant', price: '₹290.00', priceNum: 290.00, veg: true },
-        ],
-        [
-          { name: 'Affogato', price: '₹190.00', priceNum: 190.00, veg: true },
-          { name: 'Gelato (Assorted)', price: '₹160.00', priceNum: 160.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'wine-beverages',
-      categoryType: 'Wine & Beverages',
-      title: 'Wine & Beverages',
-      subtitle: 'A curated selection to perfectly complement your meal.',
-      itemCount: '8 Items',
-      icon: Wine,
-      image: '/menu-cat-wine.jpg',
-      imagePosition: 'left', // Alternating layout
-      columns: [
-        [
-          { name: 'Chianti Classico', price: '₹650.00', priceNum: 650.00, veg: true },
-          { name: 'Pinot Grigio', price: '₹580.00', priceNum: 580.00, veg: true },
-          { name: 'Prosecco', price: '₹520.00', priceNum: 520.00, veg: true },
-          { name: 'Sangiovese', price: '₹610.00', priceNum: 610.00, veg: true },
-        ],
-        [
-          { name: 'Merlot', price: '₹590.00', priceNum: 590.00, veg: true },
-          { name: 'Chardonnay', price: '₹570.00', priceNum: 570.00, veg: true },
-          { name: 'Espresso', price: '₹120.00', priceNum: 120.00, veg: true },
-          { name: 'Cappuccino', price: '₹150.00', priceNum: 150.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'combo',
-      categoryType: 'Combo',
-      title: 'Combo',
-      subtitle: 'Value-packed meal pairings, burgers, pizzas and sharing combo feasts.',
-      itemCount: '6 Items',
-      icon: Boxes,
-      image: 'https://images.unsplash.com/photo-1550966871-3ed3cdb5ed0c?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'right', // Alternating layout
-      columns: [
-        [
-          { name: 'Pizza & Pasta Combo', price: '₹449.00', priceNum: 449.00, veg: true },
-          { name: 'Burger & Fries Combo', price: '₹349.00', priceNum: 349.00, veg: false },
-          { name: 'Pasta & Drink Combo', price: '₹329.00', priceNum: 329.00, veg: true },
-        ],
-        [
-          { name: 'Pizza & Drink Combo', price: '₹399.00', priceNum: 399.00, veg: true },
-          { name: 'Family Feast Combo', price: '₹899.00', priceNum: 899.00, veg: false },
-          { name: "Chef's Special Combo", price: '₹749.00', priceNum: 749.00, veg: false },
-        ]
-      ]
-    },
-    {
-      id: 'promo',
-      categoryType: 'Promo',
-      title: 'Promo',
-      subtitle: 'Exclusive seasonal specials, tasting flights, and limited-time offers.',
-      itemCount: '6 Items',
-      icon: BadgePercent,
-      image: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'left', // Alternating layout
-      columns: [
-        [
-          { name: 'Lunch Special Combo', price: '₹399.00', priceNum: 399.00, veg: true },
-          { name: 'Dinner Delight Combo', price: '₹599.00', priceNum: 599.00, veg: false },
-          { name: 'Family Feast Combo', price: '₹999.00', priceNum: 999.00, veg: false },
-        ],
-        [
-          { name: 'Weekend Brunch Offer', price: '₹449.00', priceNum: 449.00, veg: true },
-          { name: 'Couple Special Combo', price: '₹799.00', priceNum: 799.00, veg: false },
-          { name: 'Celebration Combo', price: '₹1299.00', priceNum: 1299.00, veg: false },
-        ]
-      ]
-    },
-    {
-      id: 'american',
-      categoryType: 'American',
-      title: 'American',
-      subtitle: 'USDA Prime dry-aged steaks, artisan burgers, and smoked cutlets.',
-      itemCount: '4 Items',
-      icon: Flame,
-      image: 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'right', // Alternating layout
-      columns: [
-        [
-          { name: 'Prime Espresso Dry-Aged Ribeye', price: '₹850.00', priceNum: 850.00, veg: false },
-          { name: 'Lunar Double Wagyu Smash Burger', price: '₹450.00', priceNum: 450.00, veg: false },
-        ],
-        [
-          { name: 'Rosemary Glazed Colorado Lamb', price: '₹690.00', priceNum: 690.00, veg: false },
-          { name: 'Truffle Parmesan Hand-Cut Fries', price: '₹220.00', priceNum: 220.00, veg: true },
-        ]
-      ]
-    },
-    {
-      id: 'japanese',
-      categoryType: 'Japanese',
-      title: 'Japanese',
-      subtitle: 'Mastercrafted sushi rolls and umami-rich Robata specialties.',
-      itemCount: '4 Items',
-      icon: Fish,
-      image: 'https://images.unsplash.com/photo-1579871494447-9811cf80d66c?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'left', // Alternating layout
-      columns: [
-        [
-          { name: 'Hokkaido Truffle Salmon Aburi Roll', price: '₹490.00', priceNum: 490.00, veg: false },
-          { name: 'Miso Glazed Chilean Sea Bass', price: '₹680.00', priceNum: 680.00, veg: false },
-        ],
-        [
-          { name: 'Crispy Wagyu Beef Tataki', price: '₹550.00', priceNum: 550.00, veg: false },
-          { name: 'Edomae Unagi & Ikura Don', price: '₹580.00', priceNum: 580.00, veg: false },
-        ]
-      ]
-    },
-    {
-      id: 'chinese',
-      categoryType: 'Chinese',
-      title: 'Chinese',
-      subtitle: 'Artisan dumplings, handmade noodles, and slow-roasted duck.',
-      itemCount: '4 Items',
-      icon: Soup,
-      image: 'https://images.unsplash.com/photo-1541696432-82c6da8ce7bf?auto=format&fit=crop&w=800&q=80',
-      imagePosition: 'right', // Alternating layout
-      columns: [
-        [
-          { name: 'Artisan Truffle Xiao Long Bao', price: '₹360.00', priceNum: 360.00, veg: false },
-          { name: 'Crispy Szechuan Chili Duck Bao', price: '₹480.00', priceNum: 480.00, veg: false },
-        ],
-        [
-          { name: 'Imperial Steamed Prawn Dumplings', price: '₹340.00', priceNum: 340.00, veg: false },
-          { name: 'Wok-Tossed Wagyu in Black Pepper', price: '₹640.00', priceNum: 640.00, veg: false },
-        ]
-      ]
+  const [adminFoodItems, setAdminFoodItems] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lunar_admin_food_items_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
     }
-  ];
+    return [];
+  });
+
+  useEffect(() => {
+    const syncAdminMenu = () => {
+      try {
+        const saved = localStorage.getItem('lunar_admin_food_items_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) setAdminFoodItems(parsed);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'lunar_admin_food_items_v1') syncAdminMenu();
+    };
+    window.addEventListener('lunar-food-items-updated', syncAdminMenu);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-food-items-updated', syncAdminMenu);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const curatedSections = useMemo(() => {
+    const adminByName = new Map();
+    (adminFoodItems || []).forEach((item) => {
+      const key = String(item.name || '').trim().toLowerCase();
+      if (key) adminByName.set(key, item);
+      (item.previousNames || []).forEach((prev) => {
+        const prevKey = String(prev || '').trim().toLowerCase();
+        if (prevKey && !adminByName.has(prevKey)) {
+          adminByName.set(prevKey, item);
+        }
+      });
+    });
+
+    let deletedNamesSet = new Set();
+    try {
+      const deletedRaw = JSON.parse(localStorage.getItem('lunar_admin_deleted_food_names_v1') || '[]');
+      if (Array.isArray(deletedRaw)) {
+        deletedNamesSet = new Set(deletedRaw.map((n) => String(n || '').trim().toLowerCase()));
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    let deletedCategoriesSet = new Set();
+    try {
+      const deletedCatRaw = JSON.parse(localStorage.getItem('lunar_admin_deleted_categories_v1') || '[]');
+      if (Array.isArray(deletedCatRaw)) {
+        deletedCategoriesSet = new Set(deletedCatRaw.map((n) => String(n || '').trim().toLowerCase()));
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const adminCatByName = new Map();
+    (adminCategories || []).forEach((cat) => {
+      const key = String(cat.name || '').trim().toLowerCase();
+      if (key) adminCatByName.set(key, cat);
+      (cat.previousNames || []).forEach((prev) => {
+        const prevKey = String(prev || '').trim().toLowerCase();
+        if (prevKey && !adminCatByName.has(prevKey)) {
+          adminCatByName.set(prevKey, cat);
+        }
+      });
+    });
+
+    const resolveTargetCategory = (rawCat) => {
+      const c = String(rawCat || '').trim().toLowerCase();
+      if (c === 'pizza') return 'italian';
+      if (c === 'starters' || c === 'salads') return 'vegetarian';
+      return c || 'main course';
+    };
+
+    const placedKeys = new Set();
+    const handledCatKeys = new Set();
+    const updatedSections = [];
+
+    CURATED_MENU_SECTIONS.forEach((sec) => {
+      const origCatKey = String(sec.categoryType || sec.title || '').trim().toLowerCase();
+      if (deletedCategoriesSet.has(origCatKey)) return;
+
+      const matchedAdminCat = adminCatByName.get(origCatKey);
+      if (matchedAdminCat && matchedAdminCat.status !== 'Active') {
+        handledCatKeys.add(origCatKey);
+        return;
+      }
+
+      const effectiveTitle = matchedAdminCat?.name || sec.title;
+      const effectiveCatKey = String(effectiveTitle || origCatKey).trim().toLowerCase();
+      handledCatKeys.add(origCatKey);
+      handledCatKeys.add(effectiveCatKey);
+
+      const allDishes = (sec.columns || []).flat();
+      const nextDishes = [];
+
+      allDishes.forEach((dish) => {
+        const dishKey = String(dish.name || '').trim().toLowerCase();
+        if (deletedNamesSet.has(dishKey)) return;
+        const adminItem = adminByName.get(dishKey);
+        if (adminItem) {
+          const adminCatKey = resolveTargetCategory(adminItem.category);
+          if (adminItem.availability === 'Unavailable') {
+            placedKeys.add(String(adminItem.name || '').trim().toLowerCase());
+            return;
+          }
+          if (adminCatKey !== origCatKey && adminCatKey !== effectiveCatKey) {
+            return;
+          }
+          const finalKey = String(adminItem.name || '').trim().toLowerCase();
+          placedKeys.add(finalKey);
+          const priceNum = Number(adminItem.price) || dish.priceNum || 0;
+          nextDishes.push({
+            ...dish,
+            name: adminItem.name,
+            priceNum,
+            price: `₹${priceNum.toFixed(2)}`,
+            veg: adminItem.foodType === 'Veg'
+          });
+        } else {
+          nextDishes.push(dish);
+        }
+      });
+
+      (adminFoodItems || []).forEach((adminItem) => {
+        if (adminItem.availability === 'Unavailable') return;
+        const itemKey = String(adminItem.name || '').trim().toLowerCase();
+        if (!itemKey || placedKeys.has(itemKey)) return;
+        const adminCatKey = resolveTargetCategory(adminItem.category);
+        if (adminCatKey === origCatKey || adminCatKey === effectiveCatKey) {
+          placedKeys.add(itemKey);
+          const priceNum = Number(adminItem.price) || 0;
+          nextDishes.push({
+            name: adminItem.name,
+            priceNum,
+            price: `₹${priceNum.toFixed(2)}`,
+            veg: adminItem.foodType === 'Veg'
+          });
+        }
+      });
+
+      const mid = Math.ceil(nextDishes.length / 2);
+      updatedSections.push({
+        ...sec,
+        title: effectiveTitle,
+        categoryType: effectiveTitle,
+        image: matchedAdminCat?.image || sec.image,
+        itemCount: `${nextDishes.length} Items`,
+        columns: [nextDishes.slice(0, mid), nextDishes.slice(mid)]
+      });
+    });
+
+    (adminCategories || []).forEach((cat) => {
+      if (cat.status !== 'Active' || !cat.name) return;
+      const catKey = String(cat.name).trim().toLowerCase();
+      if (deletedCategoriesSet.has(catKey) || handledCatKeys.has(catKey)) return;
+      handledCatKeys.add(catKey);
+
+      const catDishes = [];
+      (adminFoodItems || []).forEach((adminItem) => {
+        if (adminItem.availability === 'Unavailable') return;
+        const itemKey = String(adminItem.name || '').trim().toLowerCase();
+        if (!itemKey || placedKeys.has(itemKey)) return;
+        if (String(adminItem.category || '').trim().toLowerCase() === catKey) {
+          placedKeys.add(itemKey);
+          const priceNum = Number(adminItem.price) || 0;
+          catDishes.push({
+            name: adminItem.name,
+            priceNum,
+            price: `₹${priceNum.toFixed(2)}`,
+            veg: adminItem.foodType === 'Veg'
+          });
+        }
+      });
+
+      const mid = Math.ceil(catDishes.length / 2);
+      updatedSections.push({
+        id: `cat-${cat.id || catKey.replace(/[^a-z0-9]/g, '-')}`,
+        categoryType: cat.name,
+        title: cat.name,
+        subtitle: `Freshly curated ${cat.name} selections from our kitchen.`,
+        itemCount: `${catDishes.length} ${catDishes.length === 1 ? 'Item' : 'Items'}`,
+        icon: Utensils,
+        image: cat.image || '/menu-cat-mains.jpg',
+        imagePosition: updatedSections.length % 2 === 0 ? 'left' : 'right',
+        columns: [catDishes.slice(0, mid), catDishes.slice(mid)],
+        isAdminCategory: true
+      });
+    });
+
+    const extraByCat = new Map();
+    (adminFoodItems || []).forEach((adminItem) => {
+      if (adminItem.availability === 'Unavailable') return;
+      const itemKey = String(adminItem.name || '').trim().toLowerCase();
+      if (!itemKey || placedKeys.has(itemKey)) return;
+      const catLabel = String(adminItem.category || 'Specials').trim();
+      const catKey = catLabel.toLowerCase();
+      if (deletedCategoriesSet.has(catKey)) return;
+      if (!extraByCat.has(catKey)) {
+        extraByCat.set(catKey, { label: catLabel, dishes: [] });
+      }
+      const priceNum = Number(adminItem.price) || 0;
+      extraByCat.get(catKey).dishes.push({
+        name: adminItem.name,
+        priceNum,
+        price: `₹${priceNum.toFixed(2)}`,
+        veg: adminItem.foodType === 'Veg'
+      });
+    });
+
+    extraByCat.forEach(({ label, dishes }, catKey) => {
+      const mid = Math.ceil(dishes.length / 2);
+      updatedSections.push({
+        id: `custom-${catKey.replace(/[^a-z0-9]/g, '-')}`,
+        categoryType: label,
+        title: label,
+        subtitle: `Freshly curated ${label} selections from our kitchen.`,
+        itemCount: `${dishes.length} Items`,
+        icon: Utensils,
+        image: '/menu-cat-mains.jpg',
+        imagePosition: updatedSections.length % 2 === 0 ? 'left' : 'right',
+        columns: [dishes.slice(0, mid), dishes.slice(mid)],
+        isAdminCategory: true
+      });
+    });
+
+    return updatedSections;
+  }, [adminFoodItems, adminCategories]);
 
   const resetStageToSelecting = () => {
     setOrderStage('selecting');
@@ -587,14 +1215,21 @@ export const MenuPage = () => {
             (p) => normalizeTableCode(p.tableNo) !== cleanTable
           )
         : [];
+      const nowDate = new Date();
+      const nowTimeStr = nowDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      const nowIsoStr = nowDate.toISOString();
       const currentTablePending = (dishesList || []).map((dish, idx) => ({
         id: `order-${dish.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${idx}`,
         name: dish.name,
         price: dish.priceNum,
         qty: dish.qty,
         veg: resolveDishIsVeg(dish.name, dish.veg),
+        category: dish.category || '',
+        customization: dish.customization || '',
+        notes: dish.customization || '',
         tableNo: cleanTable,
-        time: 'Just now',
+        addedAt: dish.addedAt || nowIsoStr,
+        time: dish.addedTime || nowTimeStr,
         status: 'Dining Order'
       }));
       localStorage.setItem(
@@ -604,23 +1239,76 @@ export const MenuPage = () => {
     } catch (e) {}
   };
 
-  const handleToggleSelectDish = (dish) => {
+  const handleToggleSelectDish = (dish, sectionTitle = '') => {
     // View-only before customer logs in, books a table, and scans their booked table QR code
     if (!canOrder) return;
 
     const dishKey = dish.name.toLowerCase();
-    const priceVal = dish.priceNum || parseFloat(String(dish.price).replace(/[^0-9.]/g, '')) || 250;
+    const basePrice = dish.priceNum || parseFloat(String(dish.price).replace(/[^0-9.]/g, '')) || 250;
+    const existing = selectedDishes.find((item) => item.name.toLowerCase() === dishKey);
+
+    setCustomizationDropdownOpen(false);
+    setCustomizingDish({
+      dish,
+      category: existing?.category || sectionTitle || '',
+      basePriceNum: existing?.basePriceNum ?? basePrice,
+      qty: existing?.qty || 1,
+      customizationPreset: existing?.customizationPreset || 'Standard',
+      customNote: existing?.customNote || '',
+      isAlreadySelected: Boolean(existing)
+    });
+  };
+
+  const handleSaveCustomizedDish = () => {
+    if (!canOrder || !customizingDish) return;
+    const { dish, category, basePriceNum, qty, customizationPreset, customNote } = customizingDish;
+    const dishKey = dish.name.toLowerCase();
+    const presetObj = DISH_CUSTOMIZATION_OPTIONS.find((opt) => opt.value === customizationPreset);
+    const extraPrice = presetObj ? presetObj.extraPrice : 0;
+    const finalUnitPrice = basePriceNum + extraPrice;
+    const customization = buildCustomizationText(customizationPreset, customNote);
 
     setSelectedDishes((prev) => {
-      const exists = prev.find((item) => item.name.toLowerCase() === dishKey);
-      const next = exists
-        ? prev.filter((item) => item.name.toLowerCase() !== dishKey)
-        : [...prev, { name: dish.name, priceNum: priceVal, price: dish.price, qty: 1, veg: dish.veg === true }];
+      const existingEntry = prev.find((item) => item.name.toLowerCase() === dishKey);
+      const nowDate = new Date();
+      const updatedEntry = {
+        name: dish.name,
+        category: category || '',
+        basePriceNum,
+        extraPrice,
+        priceNum: finalUnitPrice,
+        price: `₹${finalUnitPrice.toFixed(2)}`,
+        qty: Math.max(1, qty || 1),
+        veg: dish.veg === true,
+        customizationPreset,
+        customNote,
+        customization,
+        addedAt: existingEntry?.addedAt || nowDate.toISOString(),
+        addedTime: existingEntry?.addedTime || nowDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+      };
+      const next = existingEntry
+        ? prev.map((item) => (item.name.toLowerCase() === dishKey ? updatedEntry : item))
+        : [...prev, updatedEntry];
+      persistSelectedDishes(next);
+      syncPendingDishesStorage(next);
+      return next;
+    });
+
+    resetStageToSelecting();
+    setCustomizingDish(null);
+  };
+
+  const handleRemoveCustomizedDish = (dishName) => {
+    if (!canOrder) return;
+    const dishKey = dishName.toLowerCase();
+    setSelectedDishes((prev) => {
+      const next = prev.filter((item) => item.name.toLowerCase() !== dishKey);
       persistSelectedDishes(next);
       syncPendingDishesStorage(next);
       return next;
     });
     resetStageToSelecting();
+    setCustomizingDish(null);
   };
 
   const handleUpdateDishQty = (dishName, delta) => {
@@ -673,21 +1361,6 @@ export const MenuPage = () => {
   const handleGoToMyOrder = () => {
     if (!canOrder || selectedDishes.length === 0) return;
 
-    const existingOrderId = sessionStorage.getItem(QR_ORDER_ID_KEY);
-    const existingOrder = existingOrderId ? orders?.find((o) => o.id === existingOrderId) : null;
-    if (existingOrder && updateOrderItems) {
-      const cleanTable = activeTable;
-      const syncedItems = selectedDishes.map((dish, idx) => ({
-        id: `dish-${dish.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${idx}`,
-        name: dish.name,
-        price: dish.priceNum,
-        qty: dish.qty,
-        veg: dish.veg === true,
-        notes: `Customer QR Order for Table ${cleanTable}`
-      }));
-      updateOrderItems(existingOrder.id, syncedItems);
-    }
-
     persistSelectedDishes(selectedDishes);
     syncPendingDishesStorage(selectedDishes);
     navigate('/customer/orders');
@@ -716,7 +1389,9 @@ export const MenuPage = () => {
       price: dish.priceNum,
       qty: dish.qty,
       veg: dish.veg === true,
-      notes: `Customer QR Order for Table ${cleanTable}`
+      category: dish.category || '',
+      customization: dish.customization || '',
+      notes: dish.customization ? dish.customization : `Customer QR Order for Table ${cleanTable}`
     }));
 
     const existingOrderId = sessionStorage.getItem(QR_ORDER_ID_KEY);
@@ -730,6 +1405,7 @@ export const MenuPage = () => {
       resolvedOrderId = placeOrder({
         sessionId,
         tableNumber: cleanTable,
+        reservationId: verifiedBooking?.id || '',
         items: orderItems,
         placedBy: currentUser?.name ? `Customer (${currentUser.name})` : 'Customer',
         waiter: activeSession?.waiter || 'Julian Vance'
@@ -775,12 +1451,29 @@ export const MenuPage = () => {
     if (activeSession?.sessionId && settleSessionPayment) {
       settleSessionPayment(activeSession.sessionId, receipt.paymentMethod, 0);
     }
-    setPaymentReceipt(receipt);
-    setOrderStage('paid');
-    if (currentFlowScope) {
-      writePaymentReceipt(currentFlowScope, receipt);
-      writeOrderStage(currentFlowScope, 'paid');
+    if (verifiedBooking?.id && updateBooking) {
+      updateBooking(verifiedBooking.id, { status: 'Completed', paymentStatus: 'Paid', notes: 'Dining order payment completed' }, 'Customer');
     }
+    if (submitOrderPayment) {
+      submitOrderPayment({
+        orderId: sessionStorage.getItem(QR_ORDER_ID_KEY) || '',
+        bookingId: verifiedBooking?.id || '',
+        tableNumber: activeTable || 'T01',
+        amount: receipt.amountPaid,
+        method: receipt.paymentMethod,
+        transactionId: receipt.transactionId,
+        customerName: currentUser?.name || verifiedBooking?.customerName || 'Customer',
+        actorRole: 'Customer'
+      });
+    }
+    markQrBookingDeactivated({ bookingId: verifiedBooking?.id, tableNo: activeTable });
+    clearAllOrderFlowStorage();
+    hydratedScopeKeyRef.current = '';
+    setVerifiedQrSession(null);
+    setSelectedDishes([]);
+    setPlacedDishNames(new Set());
+    setPaymentReceipt(null);
+    setOrderStage('selecting');
   };
 
   const selectedDishCount = selectedDishes.reduce((sum, item) => sum + item.qty, 0);
@@ -848,26 +1541,31 @@ export const MenuPage = () => {
           columns: [filteredDishes.slice(0, mid), filteredDishes.slice(mid)]
         };
       })
-      .filter((sec) => sec.columns[0].length > 0 || sec.columns[1].length > 0);
+      .filter((sec) => sec.columns[0].length > 0 || sec.columns[1].length > 0 || (sec.isAdminCategory && foodTypeFilter === 'All' && !q));
   };
 
   const visibleSections = getVisibleSections();
 
-  const renderDishColumns = (columns, isReversed = false) => (
+  const renderDishColumns = (columns, isReversed = false, sectionTitle = '') => (
     <div
-      className={`lg:col-span-7 ${isReversed ? 'order-2 lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-x-8 lg:gap-x-10 gap-y-1`}
+      className={`lg:col-span-7 ${isReversed ? 'order-2 lg:order-1' : ''} grid grid-cols-1 sm:grid-cols-2 gap-x-8 lg:gap-x-10 gap-y-1 max-h-[290px] sm:max-h-[320px] overflow-y-auto pr-1.5 custom-scrollbar`}
     >
       {[0, 1].map((colIdx) => (
         <div key={colIdx} className="space-y-0.5">
           {columns[colIdx]?.map((dish) => {
-            const selectedQty = canOrder ? getSelectedQty(dish.name) : 0;
+            const selectedItem = canOrder ? getSelectedDishItem(dish.name) : null;
+            const selectedQty = selectedItem ? selectedItem.qty : 0;
             const isSelected = selectedQty > 0;
             const isAlreadyPlaced = canOrder && placedDishNames.has(dish.name.toLowerCase());
+            const effectiveUnitPrice = selectedItem
+              ? selectedItem.priceNum
+              : dish.priceNum || parseFloat(String(dish.price).replace(/[^0-9.]/g, '')) || 0;
+            const lineTotalPrice = effectiveUnitPrice * (selectedQty || 1);
 
             return (
               <div
                 key={dish.name}
-                onClick={canOrder ? () => handleToggleSelectDish(dish) : undefined}
+                onClick={canOrder ? () => handleToggleSelectDish(dish, sectionTitle) : undefined}
                 className={`py-2.5 sm:py-3 flex items-center justify-between px-2.5 sm:px-3 rounded-xl transition-all select-none ${
                   canOrder ? 'cursor-pointer group' : ''
                 } ${
@@ -880,8 +1578,8 @@ export const MenuPage = () => {
                 title={
                   canOrder
                     ? isSelected
-                      ? `"${dish.name}" selected (${selectedQty}). Click to remove or adjust quantity.`
-                      : `Click to select "${dish.name}"`
+                      ? `"${dish.name}" selected (${selectedQty}). Click to customize or adjust quantity.`
+                      : `Click to select & customize "${dish.name}"`
                     : undefined
                 }
               >
@@ -912,12 +1610,16 @@ export const MenuPage = () => {
 
                 <div className="flex items-center gap-2 flex-shrink-0">
                   <span
-                    className={`font-hanken font-bold text-[13.5px] sm:text-[14.5px] flex items-center ${
+                    className={`font-hanken font-bold text-[13.5px] sm:text-[14.5px] min-w-[78px] flex items-center justify-between tabular-nums ${
                       isSelected ? 'text-[#059669]' : 'text-[#8A1E31]'
                     }`}
                   >
-                    <IndianRupee className="w-3.5 h-3.5 inline mr-0.5" />
-                    <span>{String(dish.price).replace(/[$₹]/g, '').trim()}</span>
+                    <IndianRupee className="w-3.5 h-3.5 inline shrink-0" />
+                    <span className="text-right">
+                      {isSelected
+                        ? lineTotalPrice.toFixed(2)
+                        : String(dish.price).replace(/[$₹]/g, '').trim()}
+                    </span>
                   </span>
 
                   {canOrder && (
@@ -1134,46 +1836,9 @@ export const MenuPage = () => {
             )}
           </div>
 
-          {/* Right Controls: Category Filter + Food Type Filter + Search */}
+          {/* Right Controls: Food Type Filter + Search */}
           <div ref={filterControlsRef} className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 w-full lg:w-auto">
-            {/* 1. Category Filter Dropdown */}
-            <div className="relative flex-1 sm:flex-initial">
-              <button
-                type="button"
-                onClick={() => setOpenFilterDropdown(openFilterDropdown === 'category' ? null : 'category')}
-                className={`w-full sm:w-auto min-w-[130px] flex items-center justify-between gap-2.5 px-4 py-2 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer select-none shadow-2xs ${
-                  categoryFilter !== 'All'
-                    ? 'border-[#5B1A28] bg-[#FDF2F4] text-[#5B1A28] font-semibold'
-                    : 'border-[#E8DACB] bg-white text-[#2B181C] hover:border-[#5B1A28]/40'
-                }`}
-              >
-                <span className="truncate">{categoryFilter === 'All' ? 'Category' : categoryFilter}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#5B1A28] shrink-0" />
-              </button>
-
-              {openFilterDropdown === 'category' && (
-                <div className="absolute left-0 sm:right-0 sm:left-auto top-full mt-1.5 w-48 bg-white border border-[#EFE6DE] rounded-2xl shadow-xl z-30 py-1.5 text-xs sm:text-sm text-[#2B181C] animate-in fade-in duration-100">
-                  {CATEGORY_DROPDOWN_OPTIONS.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => {
-                        setCategoryFilter(option);
-                        if (option !== 'All') setSelectedCategory('All');
-                        setOpenFilterDropdown(null);
-                      }}
-                      className={`w-full text-left px-4 py-2 hover:bg-[#FAF3EB] hover:text-[#5B1A28] transition-colors cursor-pointer ${
-                        categoryFilter === option ? 'bg-[#FDF2F4] text-[#5B1A28] font-semibold' : 'font-medium'
-                      }`}
-                    >
-                      {option === 'All' ? 'All Categories' : option}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 2. Food Type Filter Dropdown */}
+            {/* 1. Food Type Filter Dropdown */}
             <div className="relative flex-1 sm:flex-initial">
               <button
                 type="button"
@@ -1325,7 +1990,7 @@ export const MenuPage = () => {
               {orderStage === 'paid' ? 'New Order' : 'Clear'}
             </button>
 
-            {orderStage === 'selecting' && (
+            {(orderStage === 'selecting' || orderStage === 'placed') && (
               <button
                 type="button"
                 onClick={handleGoToMyOrder}
@@ -1333,18 +1998,6 @@ export const MenuPage = () => {
               >
                 <ShoppingBag className="w-4 h-4" />
                 <span>My Order</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            )}
-
-            {orderStage === 'placed' && (
-              <button
-                type="button"
-                onClick={handleCompleteOrder}
-                className="px-5 py-2.5 rounded-full bg-[#F59E0B] hover:bg-[#D97706] text-white text-xs sm:text-sm font-bold shadow-md flex items-center gap-1.5 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Complete Order</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
@@ -1440,11 +2093,11 @@ export const MenuPage = () => {
                           />
                         </div>
                       </div>
-                      {renderDishColumns(section.columns, false)}
+                      {renderDishColumns(section.columns, false, section.title)}
                     </>
                   ) : (
                     <>
-                      {renderDishColumns(section.columns, true)}
+                      {renderDishColumns(section.columns, true, section.title)}
                       <div className="lg:col-span-5 order-1 lg:order-2 w-full">
                         <div className="relative aspect-[16/11] w-full rounded-2xl sm:rounded-3xl overflow-hidden shadow-sm bg-[#EFE5DB] group">
                           <img
@@ -1503,6 +2156,212 @@ export const MenuPage = () => {
         </div>
       </section>
 
+      {/* Dish Customization Modal Card */}
+      {customizingDish && (() => {
+        const presetObj = DISH_CUSTOMIZATION_OPTIONS.find(
+          (opt) => opt.value === customizingDish.customizationPreset
+        );
+        const extraPrice = presetObj ? presetObj.extraPrice : 0;
+        const unitPrice = customizingDish.basePriceNum + extraPrice;
+        const totalModalPrice = unitPrice * (customizingDish.qty || 1);
+
+        return (
+          <div
+            onClick={() => {
+              setCustomizationDropdownOpen(false);
+              setCustomizingDish(null);
+            }}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (customizationDropdownOpen) setCustomizationDropdownOpen(false);
+              }}
+              className="w-full max-w-md bg-[#FAF7F2] border border-[#EADBCC] rounded-3xl shadow-2xl overflow-visible animate-in fade-in zoom-in-95 duration-200"
+            >
+              {/* Modal Header */}
+              <div className="bg-[#4C1824] text-white px-5 py-4 rounded-t-3xl flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    <FoodTypeSymbol isVeg={customizingDish.dish.veg === true} />
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#FABE24]">
+                      Dish Customization
+                    </span>
+                  </div>
+                  <h3 className="font-serif text-lg font-bold text-white leading-snug truncate">
+                    {customizingDish.dish.name}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomizationDropdownOpen(false);
+                    setCustomizingDish(null);
+                  }}
+                  aria-label="Close customization card"
+                  className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-5 space-y-3.5">
+                {/* Price & Quantity Card (Compact) */}
+                <div className="bg-white border border-[#EADBCC] rounded-xl px-3 py-2 flex items-center justify-between gap-2.5">
+                  <div>
+                    <span className="block text-[10px] font-medium text-[#7A5B53]">
+                      Dish Price
+                    </span>
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-sm sm:text-base font-bold text-[#4C1824]">
+                        ₹{totalModalPrice.toFixed(2)}
+                      </span>
+                      {extraPrice > 0 && (
+                        <span className="text-[10px] font-semibold text-[#059669]">
+                          (Base ₹{customizingDish.basePriceNum.toFixed(2)} + ₹{extraPrice})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-[#FAF7F2] border border-[#EADBCC] rounded-full px-1.5 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomizingDish((prev) =>
+                          prev ? { ...prev, qty: Math.max(1, prev.qty - 1) } : null
+                        )
+                      }
+                      aria-label="Decrease quantity"
+                      className="w-6 h-6 rounded-full hover:bg-[#EFE5DB] text-[#4C1824] flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <span className="text-xs font-bold text-[#2B181C] min-w-[18px] text-center">
+                      {customizingDish.qty}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomizingDish((prev) =>
+                          prev ? { ...prev, qty: prev.qty + 1 } : null
+                        )
+                      }
+                      aria-label="Increase quantity"
+                      className="w-6 h-6 rounded-full hover:bg-[#EFE5DB] text-[#4C1824] flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Customization Scrolling Dropdown */}
+                <div className="relative" onClick={(e) => e.stopPropagation()}>
+                  <label className="block text-xs font-bold text-[#4C1824] mb-1.5">
+                    Customization Option
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCustomizationDropdownOpen((prev) => !prev)}
+                    className="w-full bg-white border border-[#EADBCC] rounded-xl px-3.5 py-2.5 text-sm font-medium text-[#2B181C] focus:outline-none focus:ring-2 focus:ring-[#4C1824]/25 focus:border-[#4C1824] cursor-pointer flex items-center justify-between gap-2 text-left"
+                  >
+                    <span className="truncate">
+                      {presetObj ? presetObj.label : customizingDish.customizationPreset}
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#7A5B53] shrink-0 transition-transform duration-150 ${
+                        customizationDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {customizationDropdownOpen && (
+                    <div className="absolute left-0 right-0 mt-1.5 z-30 bg-white border border-[#EADBCC] rounded-xl shadow-xl max-h-40 overflow-y-auto py-1">
+                      {DISH_CUSTOMIZATION_OPTIONS.map((opt) => {
+                        const isOptSelected = customizingDish.customizationPreset === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              setCustomizingDish((prev) =>
+                                prev ? { ...prev, customizationPreset: opt.value } : null
+                              );
+                              setCustomizationDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-3.5 py-2 text-xs sm:text-sm transition-colors cursor-pointer flex items-center justify-between ${
+                              isOptSelected
+                                ? 'bg-[#4C1824] text-white font-semibold'
+                                : 'text-[#2B181C] hover:bg-[#FAF7F2]'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {isOptSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Manual Write Custom Note */}
+                <div>
+                  <label className="block text-xs font-bold text-[#4C1824] mb-1.5">
+                    Special Instructions / Custom Note
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={120}
+                    value={customizingDish.customNote}
+                    onChange={(e) =>
+                      setCustomizingDish((prev) =>
+                        prev ? { ...prev, customNote: e.target.value } : null
+                      )
+                    }
+                    placeholder="Write manually (e.g. less oil, extra crispy, serve hot)..."
+                    className="w-full bg-white border border-[#EADBCC] rounded-xl px-3.5 py-2.5 text-sm text-[#2B181C] placeholder:text-[#A07B72] focus:outline-none focus:ring-2 focus:ring-[#4C1824]/25 focus:border-[#4C1824] resize-none"
+                  />
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-4 bg-white border-t border-[#EADBCC] rounded-b-3xl flex items-center justify-between gap-2.5">
+                {customizingDish.isAlreadySelected ? (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveCustomizedDish(customizingDish.dish.name)}
+                    className="px-4 py-2.5 rounded-full border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCustomizingDish(null)}
+                    className="px-4 py-2.5 rounded-full border border-[#EADBCC] text-[#7A5B53] hover:bg-[#FAF7F2] text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSaveCustomizedDish}
+                  className="flex-1 px-5 py-2.5 rounded-full bg-[#4C1824] hover:bg-[#38111A] text-white text-xs sm:text-sm font-bold shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <span>
+                    {customizingDish.isAlreadySelected ? 'Update Dish' : 'Add Dish'}
+                  </span>
+                  <span className="text-[#FABE24]">• ₹{totalModalPrice.toFixed(2)}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <OrderPaymentModal
         isOpen={paymentModalOpen}
         onClose={() => setPaymentModalOpen(false)}
@@ -1511,6 +2370,7 @@ export const MenuPage = () => {
         orderId={sessionStorage.getItem(QR_ORDER_ID_KEY) || ''}
         items={selectedDishes}
         totalAmount={selectedDishTotal}
+        advancePaid={Number(verifiedBooking?.paidAmount || verifiedBooking?.bookingDepositAmount || 0)}
         customerName={currentUser?.name || verifiedBooking?.customerName || 'Guest'}
         customerEmail={currentUser?.email || verifiedBooking?.email || ''}
         customerPhone={currentUser?.phone || verifiedBooking?.contactNumber || ''}

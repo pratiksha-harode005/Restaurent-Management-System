@@ -1,0 +1,16 @@
+{
+  "name": "lunar-restaurant-os",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:check": "node --env-file=.env.local server/check-db.mjs",
+    "db:migrate": "node --env-file=.env.local server/migrate.mjs",
+    "api": "node --env-file=.env.local server/index.mjs",
+    "dev:api": "node --watch --env-file=.env.local server/index.mjs"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.17",
+    "@neon/env": "^2.1.20",
+    "pg": "^8.23.1"
+  }
+}

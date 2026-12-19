@@ -26,96 +26,141 @@ export const OrderTrackingPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { currentUser } = useAuth();
-  const { orders, sessions } = useAppStore();
+  const { orders, bookings = [], refreshOrders } = useAppStore();
+
+  useEffect(() => {
+    refreshOrders?.();
+    const intervalId = window.setInterval(() => {
+      refreshOrders?.();
+    }, 3000);
+    const onStorage = () => refreshOrders?.();
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   // Read orderId from query string or default to first active order
   const queryParams = new URLSearchParams(location.search);
   const initialOrderId = queryParams.get('orderId');
 
-  // Customer active orders
-  const customerOrders = orders.filter(o => 
-    o.placedBy?.toLowerCase().includes('customer') || 
-    o.placedBy?.toLowerCase().includes('waiter') ||
-    o.tableNumber
+  // Customer active orders strictly for current customer
+  const currentEmail = String(currentUser?.email || '').trim().toLowerCase();
+  const currentName = String(currentUser?.name || '').trim().toLowerCase();
+  const staffBookingIds = new Set(
+    (bookings || [])
+      .filter((b) => b.createdByPortal && String(b.createdByPortal).trim().toLowerCase() !== 'customer')
+      .flatMap((b) => [String(b.id || ''), String(b.bookingRef || '')])
+      .filter(Boolean)
   );
+  const customerBookingIds = new Set(
+    (bookings || [])
+      .filter((b) => {
+        if (!currentUser) return false;
+        if (currentUser.id && b.userId && b.userId === currentUser.id) return true;
+        if (currentEmail && b.email && String(b.email).trim().toLowerCase() === currentEmail) return true;
+        if (!b.userId && !b.email && currentName && b.customerName && String(b.customerName).trim().toLowerCase() === currentName) return true;
+        return false;
+      })
+      .flatMap((b) => [String(b.id || ''), String(b.bookingRef || '')])
+      .filter(Boolean)
+  );
+  const customerOrders = currentUser
+    ? orders.filter((o) => {
+        if (o.reservationId && staffBookingIds.has(String(o.reservationId))) return false;
+        if (o.reservationId && customerBookingIds.has(String(o.reservationId))) return true;
+        if (o.bookingId && customerBookingIds.has(String(o.bookingId))) return true;
+        if (currentUser.id && o.userId && o.userId === currentUser.id) return true;
+        if (currentEmail && o.customerEmail && String(o.customerEmail).trim().toLowerCase() === currentEmail) return true;
+        if (currentName && o.customerName && String(o.customerName).trim().toLowerCase() === currentName) return true;
+        if (currentName && o.placedBy && String(o.placedBy).toLowerCase() === `customer (${currentName})`) return true;
+        return false;
+      })
+    : [];
 
-  const selectedOrder = customerOrders.find(o => o.id === initialOrderId) || customerOrders[0] || {
-    id: "ORD-501",
-    kotId: "KOT-101",
-    sessionId: "000001",
-    tableNumber: 14,
-    waiter: "Julian Vance",
-    placedBy: "Customer",
-    time: "10 mins ago",
-    status: "Preparing",
-    items: [
-      { id: 1, name: "Dry-Aged Mocha Ribeye", price: 48.00, qty: 2, customizations: "Medium Rare, Mocha Butter" },
-      { id: 5, name: "Artisanal Burrata & Heirloom Fig", price: 22.00, qty: 1, customizations: "Nut-Free" },
-      { id: 7, name: "Velvet Espresso Crème Brûlée", price: 16.00, qty: 1, customizations: "Gold Flakes" }
-    ]
-  };
+  const sortedCustomerOrders = [...customerOrders].sort(
+    (a, b) => Date.parse(b.updatedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0)
+  );
+  const selectedOrder =
+    sortedCustomerOrders.find(o => o.id === initialOrderId) ||
+    sortedCustomerOrders.find(o => String(o.status || '').toLowerCase() !== 'cancelled') ||
+    sortedCustomerOrders[0] ||
+    null;
 
-  // Local simulated status for testing live progression
-  const [currentStatus, setCurrentStatus] = useState(selectedOrder.status || 'Preparing');
-  const [estimatedMinutes, setEstimatedMinutes] = useState(12);
+  const currentStatus = selectedOrder?.status || 'Placed';
 
-  useEffect(() => {
-    if (selectedOrder) {
-      setCurrentStatus(selectedOrder.status || 'Preparing');
-    }
-  }, [selectedOrder.id]);
+  if (!selectedOrder) {
+    return (
+      <div className="bg-[#FAF7F2] min-h-screen pb-16 font-hanken">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
+          <CustomerNavTabs />
+          <div className="rounded-3xl border border-[#EADBCC] bg-white p-10 text-center shadow-xs">
+            <h2 className="text-xl font-bold text-[#2B181C]">No Active Orders Yet</h2>
+            <p className="mt-2 text-sm text-[#7A6E71]">
+              You have not placed any orders on this account yet.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const stages = [
     { 
-      key: 'New', 
+      key: 'Placed', 
       title: 'Order Received', 
       desc: 'Transmitted to Lunar Kitchen station', 
-      icon: ShoppingBag, 
-      time: '0 mins' 
-    },
-    { 
-      key: 'Accepted', 
-      title: 'Confirmed by Chef', 
-      desc: 'Kitchen review & ingredients staged', 
-      icon: CheckCircle2, 
-      time: '2 mins' 
+      icon: ShoppingBag
     },
     { 
       key: 'Preparing', 
-      title: 'Cooking at Station', 
-      desc: 'Executive chefs crafting with perfection', 
-      icon: ChefHat, 
-      time: '8 mins' 
+      title: 'Confirmed by Chef', 
+      desc: 'Kitchen review & preparation in progress', 
+      icon: CheckCircle2
     },
     { 
       key: 'Ready', 
       title: 'Ready at Pass', 
       desc: 'Plated, garnished & temperature checked', 
-      icon: Sparkles, 
-      time: '12 mins' 
+      icon: Sparkles
     },
     { 
       key: 'Served', 
       title: 'Served at Table', 
       desc: 'Delivered to your table by assigned server', 
-      icon: UtensilsCrossed, 
-      time: 'Served' 
+      icon: UtensilsCrossed
     }
   ];
 
   const getStageIndex = (status) => {
-    switch (status) {
-      case 'New': return 0;
-      case 'Accepted': return 1;
-      case 'Preparing': return 2;
-      case 'Ready to Serve':
-      case 'Ready': return 3;
-      case 'Served': return 4;
-      default: return 2;
+    const normalized = String(status || '').trim().toLowerCase();
+    switch (normalized) {
+      case 'new':
+      case 'placed':
+      case 'pending':
+        return 0;
+      case 'accepted':
+      case 'confirmed':
+      case 'preparing':
+      case 'on hold':
+        return 1;
+      case 'ready to serve':
+      case 'ready':
+        return 2;
+      case 'served':
+      case 'completed':
+        return 3;
+      case 'delayed':
+        return 1;
+      default:
+        return 0;
     }
   };
 
   const activeIndex = getStageIndex(currentStatus);
+  const isDelayed = String(currentStatus || '').trim().toLowerCase() === 'delayed';
+  const isOrderCompleted = ['served', 'completed'].includes(String(currentStatus || '').trim().toLowerCase());
 
   const calculateTotal = (items = []) => {
     return items.reduce((sum, item) => sum + (item.price * item.qty), 0);
@@ -128,7 +173,7 @@ export const OrderTrackingPage = () => {
 
   return (
     <div className="bg-[#FAF7F2] min-h-screen pb-16 font-hanken">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
         
         {/* Navigation tabs */}
         <CustomerNavTabs />
@@ -142,7 +187,7 @@ export const OrderTrackingPage = () => {
               </span>
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
             </div>
-            <h1 className="font-serif text-2xl sm:text-3xl font-bold text-[#2B181C]">
+            <h1 className="font-hanken text-2xl sm:text-3xl font-bold text-[#2B181C]">
               Live Order & Kitchen Tracking
             </h1>
             <p className="text-xs sm:text-sm text-[#754D45] mt-1">
@@ -170,29 +215,6 @@ export const OrderTrackingPage = () => {
           </div>
         </div>
 
-        {/* Order Selector (if multiple orders exist) */}
-        {customerOrders.length > 1 && (
-          <div className="bg-white rounded-2xl p-4 border border-[#EADBCC] flex items-center gap-3 overflow-x-auto shadow-xs">
-            <span className="text-xs font-bold text-[#754D45] whitespace-nowrap">Your Orders:</span>
-            {customerOrders.map((o) => (
-              <button
-                key={o.id}
-                onClick={() => {
-                  navigate(`/customer/order-tracking?orderId=${o.id}`);
-                  setCurrentStatus(o.status || 'Preparing');
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  o.id === selectedOrder.id
-                    ? 'bg-[#4C1824] text-white shadow-xs'
-                    : 'bg-[#FAF7F2] text-[#754D45] hover:bg-[#F0E5D8]'
-                }`}
-              >
-                {o.id} (Table {o.tableNumber})
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* Main 5-Stage Live Visual Progress Card */}
         <div className="bg-white rounded-3xl p-6 sm:p-10 border border-[#EADBCC] shadow-md space-y-8">
           
@@ -211,53 +233,65 @@ export const OrderTrackingPage = () => {
                     KOT Ticket: <strong className="font-mono text-[#2B181C]">{selectedOrder.kotId}</strong>
                   </span>
                 </div>
-                <h3 className="font-serif text-xl font-bold text-[#2B181C] mt-1">
+                <h3 className="font-hanken text-xl font-bold text-[#2B181C] mt-1">
                   Table {selectedOrder.tableNumber} • Dinner Service
                 </h3>
               </div>
             </div>
 
-            {/* Current Stage Pill & Countdown */}
+            {/* Current Stage Pill */}
             <div className="flex items-center gap-3">
-              <div className="bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-full flex items-center gap-2 text-xs font-bold text-amber-900">
-                <Clock className="w-3.5 h-3.5 text-amber-600 animate-spin" />
-                <span>Est. Delivery: ~{estimatedMinutes} mins</span>
-              </div>
-              <span className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#4C1824] text-[#FABE24] shadow-xs">
-                {stages[activeIndex]?.title}
+              <span className={`px-3.5 py-1.5 rounded-full text-xs font-bold shadow-xs ${
+                isDelayed
+                  ? 'bg-red-50 text-red-700 border border-red-200'
+                  : isOrderCompleted
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-[#4C1824] text-[#FABE24]'
+              }`}>
+                {isDelayed ? 'Delayed' : isOrderCompleted ? 'Served at Table • Completed' : stages[activeIndex]?.title}
               </span>
             </div>
           </div>
 
-          {/* 5-Stage Visual Progress Stepper */}
+          {/* 4-Stage Visual Progress Stepper */}
           <div className="space-y-6">
             <div className="relative">
               {/* Background Connecting Line */}
-              <div className="absolute top-5 left-4 right-4 sm:left-10 sm:right-10 h-1 bg-[#F0E5D8] -z-0" />
+              <div className="absolute top-5 left-[12.5%] right-[12.5%] h-1 bg-[#F0E5D8] -z-0" />
               
               {/* Active Connecting Line */}
               <div 
-                className="absolute top-5 left-4 sm:left-10 h-1 bg-gradient-to-r from-[#4C1824] to-[#FABE24] transition-all duration-700 -z-0"
-                style={{ width: `${(activeIndex / (stages.length - 1)) * 88}%` }}
+                className="absolute top-5 left-[12.5%] h-1 bg-gradient-to-r from-[#4C1824] to-[#FABE24] transition-all duration-700 -z-0"
+                style={{
+                  width: `${
+                    ((activeIndex >= 1 && !isDelayed
+                      ? Math.min(stages.length - 1, activeIndex + 1)
+                      : activeIndex) /
+                      (stages.length - 1)) *
+                    75
+                  }%`
+                }}
               />
 
-              {/* 5 Step Icons */}
-              <div className="grid grid-cols-5 gap-2 relative z-10 text-center">
+              {/* 4 Step Icons */}
+              <div className="grid grid-cols-4 gap-2 relative z-10 text-center">
                 {stages.map((stage, idx) => {
                   const Icon = stage.icon;
-                  const isDone = idx < activeIndex;
+                  const isReached = !isDelayed ? idx <= activeIndex : idx < activeIndex;
                   const isCurrent = idx === activeIndex;
 
                   return (
                     <div key={stage.key} className="flex flex-col items-center">
                       <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-all duration-300 ${
-                        isDone 
-                          ? 'bg-[#4C1824] text-white shadow-md' 
-                          : isCurrent 
-                          ? 'bg-[#FABE24] text-[#1F1416] ring-4 ring-[#FABE24]/30 shadow-lg scale-110 font-bold' 
+                        isReached && isCurrent
+                          ? 'bg-[#4C1824] text-white ring-4 ring-[#FABE24]/40 shadow-lg scale-110 font-bold'
+                          : isReached
+                          ? 'bg-[#4C1824] text-white shadow-md'
+                          : isCurrent
+                          ? 'bg-[#FABE24] text-[#1F1416] ring-4 ring-[#FABE24]/30 shadow-lg scale-110 font-bold'
                           : 'bg-white text-[#754D45] border-2 border-[#EADBCC]'
                       }`}>
-                        {isDone ? (
+                        {isReached ? (
                           <CheckCircle2 className="w-5 h-5 text-emerald-400 stroke-[2.5]" />
                         ) : (
                           <Icon className="w-5 h-5" />
@@ -265,7 +299,7 @@ export const OrderTrackingPage = () => {
                       </div>
 
                       <span className={`text-[11px] sm:text-xs font-bold mt-2.5 transition-colors ${
-                        isCurrent ? 'text-[#4C1824]' : isDone ? 'text-[#2B181C]' : 'text-[#754D45]'
+                        isCurrent ? 'text-[#4C1824]' : isReached ? 'text-[#2B181C]' : 'text-[#754D45]'
                       }`}>
                         {stage.title}
                       </span>
@@ -280,131 +314,35 @@ export const OrderTrackingPage = () => {
             </div>
           </div>
 
-          {/* Interactive Simulation Controls (for instant customer testing!) */}
-          <div className="bg-[#FAF5EE] rounded-2xl p-4 border border-[#EADBCC] flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs text-[#754D45]">
-              <Sparkles className="w-4 h-4 text-[#FABE24]" />
-              <span className="font-semibold text-[#2B181C]">Simulate Live Kitchen Progression:</span>
-              <span className="text-white/40 hidden sm:inline">•</span>
-              <span>Test stage updates in real time</span>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {stages.map((s, idx) => (
-                <button
-                  key={s.key}
-                  onClick={() => {
-                    setCurrentStatus(s.key);
-                    setEstimatedMinutes(Math.max(0, 15 - idx * 3));
-                  }}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-all ${
-                    idx === activeIndex
-                      ? 'bg-[#4C1824] text-white shadow-xs'
-                      : 'bg-white text-[#754D45] hover:bg-[#F0E5D8] border border-[#EADBCC]'
-                  }`}
-                >
-                  Stage {idx + 1}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Order Details & Summary Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-[#F0E5D8]">
-            
-            {/* Left: Table & Server Details */}
-            <div className="space-y-4">
-              <h4 className="font-serif font-bold text-base text-[#2B181C] flex items-center gap-2">
-                <User className="w-4 h-4 text-[#4C1824]" />
-                <span>Service & Table Details</span>
-              </h4>
-
-              <div className="bg-[#FAF7F2] rounded-2xl p-4 border border-[#EADBCC] space-y-2.5 text-xs sm:text-sm">
-                <div className="flex justify-between py-1 border-b border-[#EADBCC]/60">
-                  <span className="text-[#754D45]">Dining Table</span>
-                  <span className="font-bold text-[#2B181C]">Table {selectedOrder.tableNumber} (Indoor/Terrace)</span>
-                </div>
-
-                <div className="flex justify-between py-1 border-b border-[#EADBCC]/60">
-                  <span className="text-[#754D45]">Assigned Waiter</span>
-                  <span className="font-bold text-[#2B181C] flex items-center gap-1.5">
-                    <span>{selectedOrder.waiter || 'Julian Vance'}</span>
-                    <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-semibold">Active</span>
-                  </span>
-                </div>
-
-                <div className="flex justify-between py-1 border-b border-[#EADBCC]/60">
-                  <span className="text-[#754D45]">Dining Session</span>
-                  <span className="font-mono text-[#2B181C]">#{selectedOrder.sessionId}</span>
-                </div>
-
-                <div className="flex justify-between py-1">
-                  <span className="text-[#754D45]">Order Placed At</span>
-                  <span className="font-medium text-[#2B181C]">{selectedOrder.time || '7:45 PM'}</span>
-                </div>
+          {Array.isArray(selectedOrder.items) && selectedOrder.items.some((it) => String(it.status || '').toLowerCase() === 'cancelled') && (
+            <div className="mt-6 rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#DC2626]">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Dish Cancellation Update from Kitchen</span>
               </div>
-
-              {/* Call Server Button */}
-              <button
-                type="button"
-                onClick={() => alert(`Server ${selectedOrder.waiter || 'Julian'} has been notified to attend Table ${selectedOrder.tableNumber}.`)}
-                className="w-full py-2.5 rounded-full border border-[#4C1824] text-[#4C1824] hover:bg-[#4C1824] hover:text-white transition-all text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-              >
-                <PhoneCall className="w-3.5 h-3.5" />
-                <span>Ring Table Waiter / Service Request</span>
-              </button>
-            </div>
-
-            {/* Right: Items in Kitchen */}
-            <div className="space-y-4">
-              <h4 className="font-serif font-bold text-base text-[#2B181C] flex items-center gap-2">
-                <UtensilsCrossed className="w-4 h-4 text-[#4C1824]" />
-                <span>Dishes Being Prepared ({selectedOrder.items?.length || 0})</span>
-              </h4>
-
-              <div className="bg-[#FAF7F2] rounded-2xl p-4 border border-[#EADBCC] space-y-3">
-                {selectedOrder.items?.map((item, idx) => (
-                  <div key={idx} className="flex items-start justify-between gap-3 pb-2 border-b border-[#EADBCC]/60 last:border-none last:pb-0">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded-full bg-[#4C1824] text-white text-[11px] font-bold flex items-center justify-center">
-                          {item.qty}x
-                        </span>
-                        <span className="font-bold text-xs sm:text-sm text-[#2B181C]">
-                          {item.name}
-                        </span>
+              <div className="space-y-2">
+                {selectedOrder.items
+                  .filter((it) => String(it.status || '').toLowerCase() === 'cancelled')
+                  .map((it, idx) => (
+                    <div key={it.id || idx} className="rounded-xl bg-white border border-[#FECACA]/70 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-[#33151C] line-through">{it.qty || 1} × {it.name}</span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+                            Cancelled
+                          </span>
+                        </div>
+                        {it.cancelReason && (
+                          <p className="text-[11px] font-medium text-[#B91C1C] mt-1">
+                            Reason: {it.cancelReason}
+                          </p>
+                        )}
                       </div>
-                      {item.customizations && (
-                        <p className="text-[11px] text-[#754D45] ml-7">
-                          • {item.customizations}
-                        </p>
-                      )}
                     </div>
-
-                    <span className="font-bold text-xs sm:text-sm text-[#2B181C]">
-                      {formatCurrency(item.price * item.qty)}
-                    </span>
-                  </div>
-                ))}
-
-                {/* Subtotal & Total */}
-                <div className="pt-2 border-t border-[#EADBCC] flex items-center justify-between text-xs">
-                  <span className="font-bold text-[#754D45]">Total Bill (Inc. GST)</span>
-                  <span className="font-bold text-sm text-[#4C1824]">{formatCurrency(grandTotal)}</span>
-                </div>
+                  ))}
               </div>
-
-              {/* Next Step Flow Button: Go to Profile */}
-              <Link
-                to="/customer/profile"
-                className="w-full bg-[#4C1824] hover:bg-[#38111A] text-white py-3 rounded-full text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-all hover:scale-[1.02] cursor-pointer"
-              >
-                <span>Proceed to Step 7: My Profile</span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#FABE24]" />
-              </Link>
             </div>
-
-          </div>
+          )}
 
         </div>
 

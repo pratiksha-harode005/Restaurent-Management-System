@@ -90,7 +90,7 @@ export const HomePage = () => {
 
   // Hero Video Carousel State
   const [currentSlide, setCurrentSlide] = useState(0);
-  const [heroContentVisible, setHeroContentVisible] = useState(false);
+  const [heroContentVisible, setHeroContentVisible] = useState(true);
   const videoRefs = useRef([]);
 
   useEffect(() => {
@@ -137,16 +137,22 @@ export const HomePage = () => {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
           if (entry.target === signatureSectionRef.current) {
-            setCardsVisible(entry.isIntersecting);
+            setCardsVisible(true);
+            observer.unobserve(entry.target);
           } else if (entry.target === div3Ref.current) {
-            setDiv3Visible(entry.isIntersecting);
+            setDiv3Visible(true);
+            observer.unobserve(entry.target);
           } else if (entry.target === div4Ref.current) {
-            setDiv4Visible(entry.isIntersecting);
+            setDiv4Visible(true);
+            observer.unobserve(entry.target);
           } else if (entry.target === servicesRef.current) {
-            setServicesVisible(entry.isIntersecting);
+            setServicesVisible(true);
+            observer.unobserve(entry.target);
           } else if (entry.target === testimonialsRef.current) {
-            setTestimonialsVisible(entry.isIntersecting);
+            setTestimonialsVisible(true);
+            observer.unobserve(entry.target);
           }
         });
       },
@@ -156,12 +162,14 @@ export const HomePage = () => {
       }
     );
 
-    // Dedicated observer specifically for Services Cards so animation ONLY triggers when user arrives at the cards
+    // Dedicated observer specifically for Services Cards so animation ONLY triggers once on downward arrival
     const cardsObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
           if (entry.target === servicesCardsRef.current) {
-            setServicesCardsVisible(entry.isIntersecting);
+            setServicesCardsVisible(true);
+            cardsObserver.unobserve(entry.target);
           }
         });
       },

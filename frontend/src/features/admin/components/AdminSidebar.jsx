@@ -11,7 +11,9 @@ import {
   ChevronDown,
   X,
   LogOut,
-  ArrowLeft
+  ArrowLeft,
+  Boxes,
+  CreditCard
 } from 'lucide-react';
 import { useAuth } from '../../../hooks/useAuth';
 
@@ -21,7 +23,8 @@ export const AdminSidebar = ({
   activeTab = 'dashboard', 
   activeSubTab = '', 
   onSelectTab,
-  basePath = '/admin'
+  basePath = '/admin',
+  showManagerTabs = false
 }) => {
   const { logout } = useAuth();
   const navigate = useNavigate();
@@ -98,6 +101,8 @@ export const AdminSidebar = ({
       tabId: 'table-mgmt',
       subItems: [
         { id: 'tables', label: 'Tables' },
+        ...(showManagerTabs ? [{ id: 'table-assign', label: 'Table Assign' }] : []),
+        { id: 'table-monitoring', label: 'Table Monitoring' },
         { id: 'table-sections', label: 'Table Sections' }
       ]
     },
@@ -281,6 +286,38 @@ export const AdminSidebar = ({
                 </div>
               );
             })}
+
+            {showManagerTabs && (
+              <button
+                type="button"
+                onClick={() => handleItemClick('stock-issues')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all cursor-pointer select-none text-left ${
+                  activeTab === 'stock-issues'
+                    ? 'bg-[#73162C] hover:bg-[#8B1E3F] text-white shadow-xs font-bold'
+                    : 'text-[#33151C] hover:bg-[#FDF2F4] font-semibold'
+                }`}
+              >
+                <div className="w-5 flex items-center justify-center shrink-0">
+                  <Boxes className={`w-4 h-4 shrink-0 ${activeTab === 'stock-issues' ? 'text-white' : 'text-[#33151C]'}`} />
+                </div>
+                <span className="truncate">Stock &amp; Issues</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleItemClick('payments')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all cursor-pointer select-none text-left ${
+                activeTab === 'payments'
+                  ? 'bg-[#73162C] hover:bg-[#8B1E3F] text-white shadow-xs font-bold'
+                  : 'text-[#33151C] hover:bg-[#FDF2F4] font-semibold'
+              }`}
+            >
+              <div className="w-5 flex items-center justify-center shrink-0">
+                <CreditCard className={`w-4 h-4 shrink-0 ${activeTab === 'payments' ? 'text-white' : 'text-[#33151C]'}`} />
+              </div>
+              <span className="truncate">Payments</span>
+            </button>
 
           </nav>
 

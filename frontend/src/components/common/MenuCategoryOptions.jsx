@@ -36,13 +36,14 @@ export const MenuCategoryDropdownList = ({
   value,
   onSelect,
   allLabel = 'All',
-  alignClass = 'left-0'
+  alignClass = 'left-0',
+  options = MENU_CATEGORY_OPTIONS
 }) => (
   <div
     className={`absolute ${alignClass} top-full mt-1.5 w-56 max-w-[calc(100vw-2rem)] bg-white border border-[#EFE6DE] rounded-2xl shadow-xl z-30 p-2 space-y-1 max-h-72 overflow-y-auto text-xs animate-in fade-in duration-100`}
   >
-    {MENU_CATEGORY_OPTIONS.map((cat) => {
-      const IconComp = cat.icon;
+    {options.map((cat) => {
+      const IconComp = cat.icon || Utensils;
       const isActive = value === cat.id;
       const displayLabel = cat.id === 'All' ? allLabel : cat.label;
 

@@ -749,11 +749,7 @@ export const MenusAdmin = () => {
           - Right: < [ 1 ] 2 >
           ========================================================
         */}
-        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-          <p className="text-xs text-[#7A6E71] font-medium">
-            Showing {filteredMenus.length > 0 ? (currentPage - 1) * itemsPerPage + 1 : 0} - {Math.min(currentPage * itemsPerPage, filteredMenus.length)} of {filteredMenus.length} menus
-          </p>
-          
+        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
           <div className="flex items-center gap-1.5 select-none">
             <button 
               type="button" 

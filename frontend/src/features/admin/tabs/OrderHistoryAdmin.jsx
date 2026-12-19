@@ -23,8 +23,11 @@ import {
   Clock,
   UtensilsCrossed
 } from 'lucide-react';
+import { useAppStore } from '../../../store/store';
+import { getOrderNetAmount } from '../../../utils/tableReservations';
 
 export const OrderHistoryAdmin = () => {
+  const { orders: storeOrders = [], payments: storePayments = [], bookings = [], tables = [] } = useAppStore();
   // -----------------------------------------------------------
   // FILTER & SEARCH STATES
   // -----------------------------------------------------------
@@ -220,6 +223,74 @@ export const OrderHistoryAdmin = () => {
     }
   ]);
 
+  useEffect(() => {
+    if (!Array.isArray(storeOrders) || storeOrders.length === 0) return;
+    const historyOrders = storeOrders.filter((o) => ['Completed', 'Cancelled'].includes(o.status));
+    if (historyOrders.length === 0) return;
+
+    const formatDt = (iso) => {
+      if (!iso) return 'Just now';
+      try {
+        return new Date(iso).toLocaleString('en-US', {
+          month: 'short',
+          day: '2-digit',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit'
+        });
+      } catch {
+        return 'Just now';
+      }
+    };
+
+    const mapped = historyOrders.map((ord) => {
+      const itemsArr = Array.isArray(ord.items) ? ord.items : [];
+      const matchedBooking = bookings.find(
+        (b) =>
+          (ord.reservationId && b.id === ord.reservationId) ||
+          (ord.tableNumber && (b.tableNo === ord.tableNumber || b.table === ord.tableNumber))
+      );
+      const matchedPayment = Array.isArray(storePayments)
+        ? storePayments.find((p) => String(p.orderId) === String(ord.id))
+        : null;
+      const isVegOnly = itemsArr.length > 0 && itemsArr.every((it) => it.veg !== false);
+      const rawMethod = matchedPayment?.method || ord.paymentMethod || '';
+      const resolvedMethod =
+        !rawMethod || rawMethod === 'Card / Waiter Settled' || rawMethod === 'Not Specified'
+          ? (ord.status === 'Completed' ? 'Cash' : 'Not Specified')
+          : rawMethod;
+      return {
+        id: ord.id,
+        customer: ord.customerName || matchedBooking?.customerName || 'Customer',
+        phone: matchedBooking?.contactNumber || matchedBooking?.phone || '-',
+        table: ord.tableNumber || 'T01',
+        itemsCount: itemsArr.reduce((sum, it) => sum + (Number(it.qty) || 1), 0) || 1,
+        items: itemsArr.map((it) => ({
+          id: it.id,
+          name: it.name,
+          qty: Number(it.qty) || 1,
+          price: Number(it.price) || 0,
+          veg: it.veg,
+          status: it.status || 'Active',
+          cancelReason: it.cancelReason || ''
+        })),
+        amount: getOrderNetAmount(ord.totalAmount, ord.status, ord.tableNumber || 'T01', tables, { order: ord, bookings }),
+        paymentStatus: ord.status === 'Completed' ? 'Paid' : (ord.paymentStatus || 'Pending'),
+        dateTime: formatDt(ord.updatedAt || ord.createdAt),
+        orderStatus: ord.status,
+        orderType: 'Dine-In',
+        foodType: isVegOnly ? 'Veg' : 'Non-Veg',
+        paymentMethod: resolvedMethod
+      };
+    });
+
+    setOrdersHistory((prev) => {
+      const liveIds = new Set(mapped.map((m) => m.id));
+      const remaining = prev.filter((p) => !liveIds.has(p.id));
+      return [...mapped, ...remaining];
+    });
+  }, [storeOrders, storePayments, bookings, tables]);
+
   // -----------------------------------------------------------
   // 4 TOP METRIC CARDS MATCHING IMAGE 1
   // Total Orders: 1,248
@@ -394,54 +465,54 @@ export const OrderHistoryAdmin = () => {
       <div className="bg-white rounded-2xl border border-[#EFE6DE] shadow-xs overflow-visible">
         
         {/* Top: Search & Filters Bar */}
-        <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center gap-3">
           
-          {/* Left: Search Bar */}
-          <div className="relative flex-1 min-w-[260px] max-w-md">
+          {/* Left: Expanded Search Bar */}
+          <div className="relative w-full lg:flex-[1.6] lg:min-w-[240px]">
             <Search className="w-4 h-4 text-[#A99B9A] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search by Order ID, Customer Name or Phone..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-[#EFE6DE] bg-white text-xs text-[#33151C] placeholder-[#A99B9A] focus:outline-none focus:border-[#5B1123]/50 focus:ring-1 focus:ring-[#5B1123]/20 transition-all font-medium"
+              className="w-full pl-9 pr-8 py-2 rounded-xl border border-[#EFE6DE] bg-white text-xs text-[#33151C] placeholder-[#A99B9A] focus:outline-none focus:border-[#5B1123]/50 focus:ring-1 focus:ring-[#5B1123]/20 transition-all font-medium shadow-2xs"
             />
             {searchTerm && (
               <button 
                 type="button" 
                 onClick={() => setSearchTerm('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X size={14} />
               </button>
             )}
           </div>
 
-          {/* Right: Dropdowns & Reset Button */}
-          <div ref={filterControlsRef} className="flex flex-wrap items-center gap-2.5">
+          {/* Right: Expanded Dropdowns & Reset Button */}
+          <div ref={filterControlsRef} className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2.5 w-full lg:flex-[2] lg:w-auto min-w-0">
             
             {/* Dropdown 1: Order Status */}
-            <div className="relative">
+            <div className="relative min-w-0 sm:flex-1 sm:min-w-[125px]">
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'orderStatus' ? null : 'orderStatus')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white ${
+                className={`w-full flex items-center justify-between gap-2 px-4 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   orderStatusFilter !== 'All' 
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]' 
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
                 }`}
               >
-                <span>{orderStatusFilter === 'All' ? 'Order Status' : orderStatusFilter}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59]" />
+                <span className="truncate">{orderStatusFilter === 'All' ? 'Order Status' : orderStatusFilter}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               </button>
               {openDropdown === 'orderStatus' && (
-                <div className="absolute right-0 top-full mt-1.5 w-36 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
+                <div className="absolute left-0 top-full mt-1.5 w-full min-w-[144px] bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
                   {['All', 'Completed', 'Cancelled'].map(st => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => { setOrderStatusFilter(st); setOpenDropdown(null); }}
-                      className="w-full text-left px-3.5 py-1.5 hover:bg-[#FDF2F4] hover:text-[#5B1123] font-medium"
+                      className="w-full text-left px-3.5 py-1.5 hover:bg-[#FDF2F4] hover:text-[#5B1123] font-medium cursor-pointer"
                     >
                       {st === 'All' ? 'All Status' : st}
                     </button>
@@ -451,24 +522,26 @@ export const OrderHistoryAdmin = () => {
             </div>
 
             {/* Dropdown 2: Food Type */}
-            <div className="relative">
+            <div className="relative min-w-0 sm:flex-1 sm:min-w-[115px]">
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'foodType' ? null : 'foodType')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white ${
+                className={`w-full flex items-center justify-between gap-2 px-4 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   foodTypeFilter !== 'All' 
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]' 
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
                 }`}
               >
-                {foodTypeFilter !== 'All' && (
-                  <FoodTypeSymbol size="sm" isVeg={foodTypeFilter === 'Veg'} />
-                )}
-                <span>{foodTypeFilter === 'All' ? 'Food Type' : foodTypeFilter}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59]" />
+                <span className="flex items-center gap-1.5 truncate">
+                  {foodTypeFilter !== 'All' && (
+                    <FoodTypeSymbol size="sm" isVeg={foodTypeFilter === 'Veg'} />
+                  )}
+                  <span className="truncate">{foodTypeFilter === 'All' ? 'Food Type' : foodTypeFilter}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               </button>
               {openDropdown === 'foodType' && (
-                <div className="absolute right-0 top-full mt-1.5 w-36 bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
+                <div className="absolute left-0 top-full mt-1.5 w-full min-w-[144px] bg-white border border-[#EFE6DE] rounded-xl shadow-lg z-20 py-1 text-xs text-[#33151C] animate-in fade-in duration-100">
                   {['All', 'Veg', 'Non-Veg'].map(t => (
                     <button
                       key={t}
@@ -485,19 +558,21 @@ export const OrderHistoryAdmin = () => {
             </div>
 
             {/* Dropdown 3: Date Filter (Starting Date & End Date) */}
-            <div className="relative">
+            <div className="relative min-w-0 sm:flex-1 sm:min-w-[125px]">
               <button
                 type="button"
                 onClick={() => setOpenDropdown(openDropdown === 'date' ? null : 'date')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white ${
+                className={`w-full flex items-center justify-between gap-2 px-4 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer select-none bg-white shadow-2xs ${
                   startDate || endDate
                     ? 'border-[#5B1123] text-[#5B1123] font-bold bg-[#FDF2F4]'
                     : 'border-[#EFE6DE] text-[#33151C] hover:border-[#5B1123]/30'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5 text-[#5B1123] shrink-0" />
-                <span>{formatDateRangeLabel({ startDate, endDate, defaultLabel: 'Date Filter' })}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59]" />
+                <span className="flex items-center gap-1.5 truncate">
+                  <Calendar className="w-3.5 h-3.5 text-[#5B1123] shrink-0" />
+                  <span className="truncate">{formatDateRangeLabel({ startDate, endDate, defaultLabel: 'Date Filter' })}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               </button>
               {openDropdown === 'date' && (
                 <DateRangePopover
@@ -517,9 +592,9 @@ export const OrderHistoryAdmin = () => {
             <button
               type="button"
               onClick={handleResetFilters}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-[#EFE6DE] bg-white text-xs font-semibold text-[#33151C] hover:bg-[#FDF2F4] hover:text-[#5B1123] transition-colors cursor-pointer shadow-2xs"
+              className="w-full sm:w-auto sm:flex-1 sm:min-w-[96px] flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#EFE6DE] bg-white text-xs font-semibold text-[#33151C] hover:bg-[#FDF2F4] hover:text-[#5B1123] transition-colors cursor-pointer shadow-2xs"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-[#6C5A59]" />
+              <RotateCcw className="w-3.5 h-3.5 text-[#6C5A59] shrink-0" />
               <span>Reset</span>
             </button>
 
@@ -604,12 +679,12 @@ export const OrderHistoryAdmin = () => {
                     className="hover:bg-[#FAF4F0]/60 transition-colors"
                   >
                     {/* Order ID: Bold Deep Burgundy */}
-                    <td className="py-3.5 px-6 font-bold text-[#5B1123] whitespace-nowrap">
+                    <td className="py-3.5 px-6 font-bold text-[#5B1123] truncate" title={order.id}>
                       {order.id}
                     </td>
 
                     {/* Customer */}
-                    <td className="py-3.5 px-4 font-medium text-[#33151C] whitespace-nowrap">
+                    <td className="py-3.5 px-4 font-medium text-[#33151C] truncate" title={order.customer}>
                       {order.customer}
                     </td>
 
@@ -705,12 +780,7 @@ export const OrderHistoryAdmin = () => {
           - < 1 2 3 4 5 ... 19 >
           ========================================================
         */}
-        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-between gap-4 text-xs select-none">
-          
-          <div className="text-[#6C5A59] font-medium">
-            Showing 1 - 8 of 148 orders
-          </div>
-
+        <div className="p-4 sm:p-5 border-t border-[#EFE6DE] flex flex-wrap items-center justify-end gap-4 text-xs select-none">
           <div className="flex items-center gap-1.5">
             {/* Prev button */}
             <button
@@ -890,18 +960,37 @@ export const OrderHistoryAdmin = () => {
                   Ordered Items ({selectedOrder.itemsCount})
                 </div>
                 <div className="divide-y divide-[#EFE6DE] max-h-48 overflow-y-auto">
-                  {selectedOrder.items.map((item, idx) => (
-                    <div key={idx} className="px-4 py-2.5 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded-full bg-[#FAF4F0] text-[#5B1123] font-bold text-[10px] flex items-center justify-center shrink-0">
-                          {item.qty}x
+                  {selectedOrder.items.map((item, idx) => {
+                    const isDishCancelled = String(item.status || '').toLowerCase() === 'cancelled';
+                    return (
+                      <div key={idx} className={`px-4 py-2.5 flex items-center justify-between gap-2 ${isDishCancelled ? 'bg-[#FEF2F2]/60' : ''}`}>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="w-5 h-5 rounded-full bg-[#FAF4F0] text-[#5B1123] font-bold text-[10px] flex items-center justify-center shrink-0">
+                              {item.qty}x
+                            </span>
+                            <FoodTypeSymbol size="sm" isVeg={resolveDishIsVeg(item.name, item.veg)} />
+                            <span className={`font-medium ${isDishCancelled ? 'line-through text-[#9CA3AF]' : 'text-[#33151C]'}`}>
+                              {item.name}
+                            </span>
+                            {isDishCancelled && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+                                Cancelled
+                              </span>
+                            )}
+                          </div>
+                          {isDishCancelled && item.cancelReason && (
+                            <p className="text-[11px] font-medium text-[#B91C1C] mt-0.5 pl-7">
+                              Reason: {item.cancelReason}
+                            </p>
+                          )}
+                        </div>
+                        <span className={`font-semibold shrink-0 ${isDishCancelled ? 'line-through text-[#9CA3AF]' : 'text-[#33151C]'}`}>
+                          ₹{isDishCancelled ? 0 : item.price * item.qty}
                         </span>
-                        <FoodTypeSymbol size="sm" isVeg={resolveDishIsVeg(item.name, item.veg)} />
-                        <span className="font-medium text-[#33151C]">{item.name}</span>
                       </div>
-                      <span className="font-semibold text-[#33151C]">₹{item.price * item.qty}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="bg-[#FAF4F0] px-4 py-3 border-t border-[#EFE6DE] flex items-center justify-between">
                   <span className="font-bold text-sm text-[#33151C]">Total Billed Amount</span>

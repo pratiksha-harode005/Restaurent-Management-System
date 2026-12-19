@@ -21,8 +21,8 @@ export const CustomerPortalFlowBar = ({ currentStep: manualStep }) => {
     { id: 'home', label: 'Home Page', path: '/', icon: Home },
     { 
       id: 'auth', 
-      label: isAuthenticated ? 'Account' : 'Login / Sign Up', 
-      path: isAuthenticated ? '/customer/profile' : '/login', 
+      label: isAuthenticated ? 'Account' : 'Login / Sign Up',
+      path: isAuthenticated ? '/customer/profile' : '/login',
       icon: LogIn 
     },
     { id: 'menu', label: 'Food Menu', path: '/menu', icon: UtensilsCrossed },

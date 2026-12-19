@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import CustomerNavTabs from '../../components/layout/CustomerNavTabs';
 import { useAppStore } from '../../store/store';
@@ -35,6 +35,8 @@ const REFERENCE_DEMO_BOOKINGS = [
     guests: "2 People",
     tableNo: "T01",
     diningArea: "Main Dining",
+    diningType: "Indoor",
+    service: "Breakfast Tasting",
     specialRequests: "Window booth requested for morning coffee & breakfast tasting.",
     status: "Confirmed",
     sessionId: "000001",
@@ -51,6 +53,8 @@ const REFERENCE_DEMO_BOOKINGS = [
     guests: "4 People",
     tableNo: "T04",
     diningArea: "Main Dining",
+    diningType: "Indoor",
+    service: "Buffet Dining",
     specialRequests: "Anniversary celebration, romantic booth setup.",
     status: "Completed",
     sessionId: "000002",
@@ -67,6 +71,8 @@ const REFERENCE_DEMO_BOOKINGS = [
     guests: "6 People",
     tableNo: "T06",
     diningArea: "Outdoor Area",
+    diningType: "Outdoor",
+    service: "A La Carte",
     specialRequests: "Outdoor terrace seating with heaters.",
     status: "Cancelled",
     sessionId: "000003",
@@ -83,6 +89,8 @@ const REFERENCE_DEMO_BOOKINGS = [
     guests: "2 People",
     tableNo: "T02",
     diningArea: "Garden Area",
+    diningType: "Outdoor",
+    service: "Chef's Tasting",
     specialRequests: "Garden courtyard seating with floral arrangement.",
     status: "Confirmed",
     sessionId: "000004",
@@ -99,6 +107,8 @@ const REFERENCE_DEMO_BOOKINGS = [
     guests: "5 People",
     tableNo: "T05",
     diningArea: "Main Dining",
+    diningType: "Private Dining",
+    service: "Family Banquet",
     specialRequests: "Executive family dining booth.",
     status: "Completed",
     sessionId: "000005",
@@ -107,12 +117,25 @@ const REFERENCE_DEMO_BOOKINGS = [
 ];
 
 export const CustomerBookingsPage = () => {
+  const navigate = useNavigate();
   const { currentUser } = useAuth();
-  const { bookings, cancelBooking } = useAppStore();
+  const { bookings, cancelBooking, rescheduleBooking } = useAppStore();
   const [selectedBooking, setSelectedBooking] = useState(null);
-  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'upcoming' | 'completed' | 'cancelled'
+  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'upcoming' | 'rescheduled' | 'completed' | 'cancelled'
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 5;
+
+  const [rescheduledMap, setRescheduledMap] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lunar_customer_rescheduled_bookings_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('07:30 PM');
 
   // Format date helper: "Nov 22, 2026"
   const formatBookingDate = (dateStr) => {
@@ -159,6 +182,28 @@ export const CustomerBookingsPage = () => {
     return 'Main Dining';
   };
 
+  // Get Dining Type helper: "Indoor" | "Outdoor" | "Private Dining"
+  const getDiningType = (booking) => {
+    if (booking.diningType) return booking.diningType;
+    if (booking.diningPreference) {
+      const pref = booking.diningPreference.toLowerCase();
+      if (pref.includes('outdoor') || pref.includes('terrace')) return 'Outdoor';
+      if (pref.includes('private')) return 'Private Dining';
+      if (pref.includes('indoor') || pref.includes('main dining') || pref.includes('hall')) return 'Indoor';
+    }
+    const area = getDiningArea(booking).toLowerCase();
+    if (area.includes('outdoor') || area.includes('terrace')) return 'Outdoor';
+    if (area.includes('private')) return 'Private Dining';
+    return 'Indoor';
+  };
+
+  // Get Service helper
+  const getServiceType = (booking) => {
+    if (booking.service) return booking.service;
+    if (booking.experience) return booking.experience;
+    return 'A La Carte';
+  };
+
   // Format guests helper: "2 People"
   const formatGuests = (booking) => {
     if (!booking.guests) return '2 People';
@@ -167,29 +212,42 @@ export const CustomerBookingsPage = () => {
     return `${g} People`;
   };
 
-  // Merge store bookings with reference baseline demo entries
+  // Filter bookings strictly to the currently logged-in customer
   const allBookings = useMemo(() => {
-    const userStoreBookings = bookings.filter(
-      b => b.userId === currentUser?.id || !b.userId || b.userId === 'cust-1'
-    );
-
-    // Merge in reference items if not already present
-    const combined = [...userStoreBookings];
-    REFERENCE_DEMO_BOOKINGS.forEach(ref => {
-      if (!combined.some(b => b.id === ref.id)) {
-        combined.push(ref);
-      }
+    if (!currentUser) return [];
+    const currentEmail = String(currentUser.email || '').trim().toLowerCase();
+    const currentName = String(currentUser.name || '').trim().toLowerCase();
+    const userStoreBookings = bookings.filter((b) => {
+      if (b.createdByPortal && String(b.createdByPortal).trim().toLowerCase() !== 'customer') return false;
+      if (currentUser.id && b.userId && b.userId === currentUser.id) return true;
+      if (currentEmail && b.email && String(b.email).trim().toLowerCase() === currentEmail) return true;
+      if (!b.userId && !b.email && currentName && b.customerName && String(b.customerName).trim().toLowerCase() === currentName) return true;
+      return false;
     });
 
-    return combined;
-  }, [bookings, currentUser]);
+    const combined = [...userStoreBookings];
+    if (currentUser.id === 'cust-1') {
+      REFERENCE_DEMO_BOOKINGS.forEach((ref) => {
+        if (!combined.some((b) => b.id === ref.id)) {
+          combined.push(ref);
+        }
+      });
+    }
+
+    return combined.map((b) =>
+      rescheduledMap[b.id] ? { ...b, ...rescheduledMap[b.id] } : b
+    );
+  }, [bookings, currentUser, rescheduledMap]);
 
   // Apply tab / dropdown filter
   const filteredBookings = useMemo(() => {
     return allBookings.filter(booking => {
       const status = (booking.status || '').toLowerCase();
       if (activeFilter === 'upcoming') {
-        return status === 'confirmed' || status === 'checked-in';
+        return status === 'confirmed' || status === 'pending' || status === 'checked-in' || status === 'rescheduled' || status === 'reschedule';
+      }
+      if (activeFilter === 'rescheduled') {
+        return status === 'rescheduled' || status === 'reschedule';
       }
       if (activeFilter === 'completed') {
         return status === 'completed';
@@ -207,10 +265,18 @@ export const CustomerBookingsPage = () => {
   const endIndex = Math.min(startIndex + pageSize, filteredBookings.length);
   const currentBookings = filteredBookings.slice(startIndex, endIndex);
 
-  // Status Badge Component
+  // Status Badge Component (Customer sees Pending reservations as Confirmed upon booking)
   const renderStatusBadge = (status) => {
     const s = (status || '').toLowerCase();
-    if (s === 'confirmed' || s === 'checked-in') {
+    if (s === 'rescheduled' || s === 'reschedule') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]/80">
+          <Calendar className="w-3.5 h-3.5 text-[#1D4ED8]" />
+          Rescheduled
+        </span>
+      );
+    }
+    if (s === 'pending' || s === 'confirmed' || s === 'checked-in') {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#E8F8EE] text-[#16A34A] border border-[#BFF0D2]/60">
           <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
@@ -241,25 +307,57 @@ export const CustomerBookingsPage = () => {
     );
   };
 
-  const handleCancel = (bookingId) => {
+  const handleCancel = async (bookingId) => {
     if (window.confirm(`Are you sure you wish to cancel reservation ${bookingId}?`)) {
-      cancelBooking(bookingId);
+      await cancelBooking(bookingId, 'Cancelled by customer', 'Customer');
       if (selectedBooking && selectedBooking.id === bookingId) {
-        setSelectedBooking(prev => ({ ...prev, status: 'Cancelled' }));
+        setSelectedBooking(prev => ({ ...prev, status: 'Cancelled', qrStatus: 'Cancelled' }));
       }
+      setRescheduleOpen(false);
     }
+  };
+
+  const handleOpenReschedule = (booking) => {
+    setSelectedBooking(null);
+    setRescheduleOpen(false);
+    navigate('/book-table', { state: { rescheduleBooking: booking } });
+  };
+
+  const handleConfirmReschedule = async (e) => {
+    e.preventDefault();
+    if (!selectedBooking || !rescheduleDate || !rescheduleTime) return;
+    const patch = {
+      date: rescheduleDate,
+      time: rescheduleTime,
+      status: 'Rescheduled'
+    };
+    const result = await rescheduleBooking(selectedBooking.id, patch, 'Customer');
+    if (result && result.ok === false) {
+      window.alert(result.error || 'Selected date and time is already booked.');
+      return;
+    }
+    const nextMap = { ...rescheduledMap, [selectedBooking.id]: patch };
+    setRescheduledMap(nextMap);
+    try {
+      localStorage.setItem('lunar_customer_rescheduled_bookings_v1', JSON.stringify(nextMap));
+    } catch {
+      // ignore storage errors
+    }
+    setSelectedBooking((prev) => (prev ? { ...prev, ...patch } : prev));
+    setRescheduleOpen(false);
   };
 
   const dropdownLabels = {
     all: 'All Bookings',
     upcoming: 'Upcoming',
+    rescheduled: 'Rescheduled',
     completed: 'Completed',
     cancelled: 'Cancelled'
   };
 
   return (
     <div className="bg-[#FAF7F2] min-h-screen pb-20 font-hanken">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-7">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-7">
         
         {/* Navigation tabs for Customer Portal */}
         <CustomerNavTabs
@@ -273,37 +371,13 @@ export const CustomerBookingsPage = () => {
         />
 
         {/* Header matching Reference Image */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-1">
-          <div>
-            <h1 className="font-serif text-3xl sm:text-4xl font-bold text-[#5B1121] tracking-tight">
-              Table Booking History
-            </h1>
-            <p className="text-[#6E6466] text-sm sm:text-[15px] mt-1 font-sans">
-              View your past and upcoming table reservations.
-            </p>
-          </div>
-
-          {/* Top Right Filter Pill Dropdown */}
-          <div className="relative self-start sm:self-auto">
-            <div className="inline-flex items-center gap-2.5 bg-white border border-[#E5DDD9] rounded-full px-4 py-2 shadow-xs text-xs sm:text-sm font-medium text-[#4A3B32] hover:bg-[#FAF7F2] transition cursor-pointer">
-              <span>{dropdownLabels[activeFilter] || 'All Bookings'}</span>
-              <ChevronDown className="w-4 h-4 text-[#5B1121]" />
-              <select
-                value={activeFilter}
-                onChange={(e) => {
-                  setActiveFilter(e.target.value);
-                  setCurrentPage(1);
-                }}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                aria-label="Filter bookings"
-              >
-                <option value="all">All Bookings</option>
-                <option value="upcoming">Upcoming</option>
-                <option value="completed">Completed</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-            </div>
-          </div>
+        <div className="pt-1">
+          <h1 className="font-hanken text-3xl sm:text-4xl font-bold text-[#5B1121] tracking-tight">
+            Table Booking History
+          </h1>
+          <p className="text-[#6E6466] text-sm sm:text-[15px] mt-1 font-sans">
+            View your past and upcoming table reservations.
+          </p>
         </div>
 
         {/* Main Card Container */}
@@ -333,6 +407,18 @@ export const CustomerBookingsPage = () => {
             >
               <CalendarCheck className="w-4 h-4" />
               <span>Upcoming</span>
+            </button>
+
+            <button
+              onClick={() => { setActiveFilter('rescheduled'); setCurrentPage(1); }}
+              className={`px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium flex items-center gap-2 transition cursor-pointer ${
+                activeFilter === 'rescheduled'
+                  ? 'bg-[#671628] text-white shadow-xs'
+                  : 'bg-white border border-[#671628]/35 text-[#671628] hover:bg-[#671628]/5'
+              }`}
+            >
+              <Clock className="w-4 h-4" />
+              <span>Rescheduled</span>
             </button>
 
             <button
@@ -366,15 +452,16 @@ export const CustomerBookingsPage = () => {
               {/* Pill-shaped Dark Maroon Table Header */}
               <thead>
                 <tr className="bg-[#671628] text-white text-xs sm:text-sm font-medium">
-                  <th className="py-3 px-3 sm:px-4 text-center rounded-l-xl w-12">#</th>
-                  <th className="py-3 px-3 sm:px-4 w-32">Booking ID</th>
-                  <th className="py-3 px-3 sm:px-4 w-32">Date</th>
-                  <th className="py-3 px-3 sm:px-4 w-28">Time</th>
-                  <th className="py-3 px-3 sm:px-4 w-28">Guests</th>
-                  <th className="py-3 px-3 sm:px-4 w-24">Table</th>
-                  <th className="py-3 px-3 sm:px-4 w-36">Dining Area</th>
-                  <th className="py-3 px-3 sm:px-4 text-center w-36">Status</th>
-                  <th className="py-3 px-3 sm:px-4 text-center rounded-r-xl w-56">Actions</th>
+                  <th className="py-3 px-3 sm:px-4 rounded-l-xl whitespace-nowrap">Booking ID</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Customer Name</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Booking Date</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Booking Time</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">No. of Guests</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Dining Type</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Service</th>
+                  <th className="py-3 px-3 sm:px-4 whitespace-nowrap">Table Number</th>
+                  <th className="py-3 px-3 sm:px-4 text-center whitespace-nowrap">Booking Status</th>
+                  <th className="py-3 px-3 sm:px-4 text-center rounded-r-xl whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
 
@@ -382,7 +469,7 @@ export const CustomerBookingsPage = () => {
               <tbody className="divide-y divide-[#F4EBE8] text-xs sm:text-sm">
                 {currentBookings.length === 0 ? (
                   <tr>
-                    <td colSpan="9" className="py-12 text-center text-[#75696B]">
+                    <td colSpan="10" className="py-12 text-center text-[#75696B]">
                       No table bookings found matching "{dropdownLabels[activeFilter]}".
                     </td>
                   </tr>
@@ -399,84 +486,62 @@ export const CustomerBookingsPage = () => {
                           isFirstRow ? 'bg-[#FFF9F7]' : 'bg-white'
                         } hover:bg-[#FAF5F3]`}
                       >
-                        {/* # */}
-                        <td className="py-4 px-3 sm:px-4 text-center font-medium text-[#4A3F41]">
-                          {startIndex + index + 1}
-                        </td>
-
                         {/* Booking ID */}
-                        <td className="py-4 px-3 sm:px-4 font-semibold text-[#2D2224]">
+                        <td className="py-4 px-3 sm:px-4 font-semibold text-[#2D2224] whitespace-nowrap">
                           {booking.id}
                         </td>
 
-                        {/* Date */}
-                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41]">
+                        {/* Customer Name */}
+                        <td className="py-4 px-3 sm:px-4 font-medium text-[#2D2224] whitespace-nowrap">
+                          {booking.customerName || currentUser?.name || 'Sophia Montgomery'}
+                        </td>
+
+                        {/* Booking Date */}
+                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41] whitespace-nowrap">
                           {formatBookingDate(booking.date)}
                         </td>
 
-                        {/* Time */}
-                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41]">
+                        {/* Booking Time */}
+                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41] whitespace-nowrap">
                           {booking.time}
                         </td>
 
-                        {/* Guests */}
-                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41]">
+                        {/* No. of Guests */}
+                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41] whitespace-nowrap">
                           {formatGuests(booking)}
                         </td>
 
-                        {/* Table */}
-                        <td className="py-4 px-3 sm:px-4 font-medium text-[#4A3F41]">
+                        {/* Dining Type */}
+                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41] whitespace-nowrap">
+                          {getDiningType(booking)}
+                        </td>
+
+                        {/* Service */}
+                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41] whitespace-nowrap">
+                          {getServiceType(booking)}
+                        </td>
+
+                        {/* Table Number */}
+                        <td className="py-4 px-3 sm:px-4 font-medium text-[#4A3F41] whitespace-nowrap">
                           {formatTableNo(booking)}
                         </td>
 
-                        {/* Dining Area */}
-                        <td className="py-4 px-3 sm:px-4 text-[#4A3F41]">
-                          {getDiningArea(booking)}
-                        </td>
-
-                        {/* Status */}
-                        <td className="py-4 px-3 sm:px-4 text-center">
+                        {/* Booking Status */}
+                        <td className="py-4 px-3 sm:px-4 text-center whitespace-nowrap">
                           {renderStatusBadge(booking.status)}
                         </td>
 
                         {/* Actions */}
-                        <td className="py-4 px-3 sm:px-4 text-center">
-                          <div className="flex items-center justify-center gap-2">
-                            {/* View Details Button */}
-                            <button
-                              onClick={() => setSelectedBooking(booking)}
-                              className="rounded-full border border-[#671628] text-[#671628] hover:bg-[#671628]/5 px-3 py-1 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
-                              title="View voucher details"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-[#671628]" />
-                              <span>View Details</span>
-                            </button>
-
-                            {/* Cancel Button */}
-                            {isUpcoming ? (
-                              <button
-                                onClick={() => handleCancel(booking.id)}
-                                className={`rounded-full px-3 py-1 text-xs font-medium flex items-center gap-1 transition cursor-pointer ${
-                                  isFirstRow
-                                    ? 'bg-[#671628] text-white hover:bg-[#521120]'
-                                    : 'border border-[#671628] text-[#671628] hover:bg-[#671628]/10'
-                                }`}
-                                title="Cancel booking"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                                <span>Cancel</span>
-                              </button>
-                            ) : (
-                              <button
-                                disabled
-                                className="rounded-full border border-[#ECE4E1] bg-[#FAF8F7] text-[#C2B7B4] px-3 py-1 text-xs font-medium flex items-center gap-1 opacity-60 cursor-not-allowed select-none"
-                                title="Cannot cancel past or cancelled bookings"
-                              >
-                                <X className="w-3.5 h-3.5 text-[#C2B7B4]" />
-                                <span>Cancel</span>
-                              </button>
-                            )}
-                          </div>
+                        <td className="py-4 px-3 sm:px-4 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBooking(booking)}
+                            className="inline-flex items-center justify-center gap-1 rounded-full border border-[#671628] text-[#671628] hover:bg-[#671628]/5 px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap"
+                            title="View voucher details"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-[#671628] shrink-0" />
+                            <span>View</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -538,95 +603,191 @@ export const CustomerBookingsPage = () => {
           </div>
         </div>
 
-        {/* Detailed Modal Voucher View */}
+        {/* Detailed Modal Voucher View (Sleek Horizontal 2-Column Layout) */}
         {selectedBooking && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-7 border border-[#E8DDD8] shadow-2xl space-y-6 relative animate-fadeIn">
-              <button
-                onClick={() => setSelectedBooking(null)}
-                className="absolute top-5 right-5 p-2 rounded-full hover:bg-[#F4EDE8] text-[#75696B] transition cursor-pointer"
-                title="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="space-y-1">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#671628]">
-                  Reservation Voucher
-                </span>
-                <h3 className="font-serif text-2xl font-bold text-[#2D2528]">
-                  Booking Reference: {selectedBooking.id}
-                </h3>
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => { setSelectedBooking(null); setRescheduleOpen(false); }}
+          >
+            <div
+              className="bg-white rounded-3xl max-w-2xl w-full overflow-hidden border border-[#E8DDD8] shadow-2xl relative animate-fadeIn"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Luxury Header */}
+              <div className="px-6 sm:px-7 py-5 bg-[#FAF7F2] border-b border-[#E8DDD8] flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <span className="inline-block text-[11px] font-bold uppercase tracking-widest text-[#671628]">
+                    Reservation Voucher
+                  </span>
+                  <h3 className="font-hanken text-xl sm:text-2xl font-bold text-[#2D2528] mt-0.5">
+                    {selectedBooking.id} • {selectedBooking.customerName || 'Sophia Montgomery'}
+                  </h3>
+                  <p className="text-xs text-[#75696B] mt-0.5">
+                    {selectedBooking.contactNumber || '+1 (555) 392-8819'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5 pt-0.5 shrink-0">
+                  {renderStatusBadge(selectedBooking.status)}
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedBooking(null); setRescheduleOpen(false); }}
+                    className="w-8 h-8 rounded-full bg-white border border-[#E8DDD8] hover:bg-[#F4EDE8] text-[#75696B] flex items-center justify-center transition cursor-pointer shrink-0"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
-              <div className="bg-[#FAF7F2] p-5 rounded-2xl border border-[#E8DDD8] space-y-3 text-sm">
-                <div className="flex justify-between items-center pb-2.5 border-b border-[#E8DDD8]">
-                  <span className="text-[#75696B]">Current Status</span>
-                  {renderStatusBadge(selectedBooking.status)}
+              <div className="p-6 sm:p-7 space-y-5">
+                {/* Clean 2-Column Key-Value Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-xs sm:text-sm">
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B] flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#671628]" />
+                      Date &amp; Time
+                    </span>
+                    <span className="font-semibold text-[#2D2528]">
+                      {formatBookingDate(selectedBooking.date)} • {selectedBooking.time}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B] flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-[#671628]" />
+                      Dining Area
+                    </span>
+                    <span className="font-semibold text-[#2D2528]">{getDiningArea(selectedBooking)}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B] flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#671628]" />
+                      Guests
+                    </span>
+                    <span className="font-semibold text-[#2D2528]">{formatGuests(selectedBooking)}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B]">Location</span>
+                    <span className="font-semibold text-[#2D2528] truncate max-w-[180px]">
+                      {selectedBooking.location || 'Main Dining Room'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B]">Assigned Table</span>
+                    <span className="font-bold text-[#671628] bg-[#FDF2F4] px-3 py-0.5 rounded-full border border-[#F5D8DE] text-xs">
+                      {formatTableNo(selectedBooking)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B]">Service</span>
+                    <span className="font-semibold text-[#2D2528]">{getServiceType(selectedBooking)}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-[#F2EAE6]">
+                    <span className="text-[#75696B] flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-[#671628]" />
+                      Booking Duration
+                    </span>
+                    <span className="font-semibold text-[#2D2528]">
+                      {selectedBooking.duration || selectedBooking.bookingDuration || '2 Hours'}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Guest Name</span>
-                  <span className="font-semibold text-[#2D2528]">{selectedBooking.customerName || 'Sophia Montgomery'}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Contact</span>
-                  <span className="font-semibold text-[#2D2528]">{selectedBooking.contactNumber || '+1 (555) 392-8819'}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Date & Time</span>
-                  <span className="font-semibold text-[#2D2528]">
-                    {formatBookingDate(selectedBooking.date)} at {selectedBooking.time}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Party Size</span>
-                  <span className="font-semibold text-[#2D2528]">{formatGuests(selectedBooking)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Assigned Table</span>
-                  <span className="font-bold text-[#671628] bg-white px-2.5 py-0.5 rounded-md border border-[#E8DDD8]">
-                    {formatTableNo(selectedBooking)}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Dining Area</span>
-                  <span className="font-semibold text-[#2D2528]">{getDiningArea(selectedBooking)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#75696B]">Location</span>
-                  <span className="font-semibold text-[#2D2528] text-right truncate max-w-[200px]">
-                    {selectedBooking.location || 'Main Dining Room'}
-                  </span>
-                </div>
+
                 {selectedBooking.specialRequests && (
-                  <div className="pt-2 border-t border-[#E8DDD8]">
-                    <span className="text-[#75696B] text-xs block mb-1">Special Notes / Requests:</span>
-                    <p className="text-xs italic text-[#2D2528] bg-white p-2.5 rounded-lg border border-[#E8DDD8]">
-                      "{selectedBooking.specialRequests}"
-                    </p>
+                  <div className="px-4 py-3 rounded-xl bg-[#FAF7F2] border-l-4 border-[#671628] text-xs text-[#2D2528]">
+                    <span className="font-semibold text-[#671628] mr-1.5">Note:</span>
+                    <span className="italic">"{selectedBooking.specialRequests}"</span>
                   </div>
                 )}
-              </div>
 
-              <div className="flex items-center justify-end gap-3 pt-2">
-                {((selectedBooking.status || '').toLowerCase() === 'confirmed' ||
-                  (selectedBooking.status || '').toLowerCase() === 'checked-in') && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-red-700 hover:bg-red-50"
-                    onClick={() => handleCancel(selectedBooking.id)}
-                  >
-                    Cancel Booking
-                  </Button>
+              {rescheduleOpen && (
+                <form
+                  onSubmit={handleConfirmReschedule}
+                  className="bg-[#EFF6FF]/60 p-4 rounded-2xl border border-[#BFDBFE] space-y-2.5 text-xs"
+                >
+                  <p className="font-bold text-[#1D4ED8]">Reschedule Reservation</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#4A3F41] mb-1">
+                        New Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={rescheduleDate}
+                        onChange={(e) => setRescheduleDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-[#2D2528] font-medium focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#4A3F41] mb-1">
+                        New Time
+                      </label>
+                      <select
+                        value={rescheduleTime}
+                        onChange={(e) => setRescheduleTime(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-[#2D2528] font-medium focus:outline-none focus:border-[#1D4ED8]"
+                      >
+                        {['12:30 PM', '01:30 PM', '06:30 PM', '07:00 PM', '07:30 PM', '08:00 PM', '08:30 PM', '09:00 PM'].map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRescheduleOpen(false)}
+                        className="px-3.5 py-2 rounded-xl border border-[#E8DDD8] bg-white text-[#4A3F41] font-semibold cursor-pointer"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-[#1D4ED8] text-white font-semibold hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                      >
+                        Confirm Reschedule
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                {(selectedBooking.status || '').toLowerCase() === 'pending' && (
+                  <>
+                    {!rescheduleOpen && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenReschedule(selectedBooking)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] px-4 py-1.5 text-xs font-semibold transition cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>Reschedule</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCancel(selectedBooking.id)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 px-4 py-1.5 text-xs font-semibold transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cancel Booking</span>
+                    </button>
+                  </>
                 )}
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => setSelectedBooking(null)}
+                  onClick={() => { setSelectedBooking(null); setRescheduleOpen(false); }}
                 >
                   Close Voucher
                 </Button>
+              </div>
               </div>
             </div>
           </div>

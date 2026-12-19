@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAdminDatabase } from '../adminStore';
+import { bootstrapStaff, createStaff, getStaff, updateStaff } from '../../../api/staff';
 import {
   Search,
   ChevronDown,
@@ -41,14 +42,71 @@ const KITCHEN_DESIGNATION_OPTIONS = [
   'Cleaner'
 ];
 
-const KITCHEN_SHIFT_TIME_OPTIONS = [
-  '07:00 AM - 03:00 PM',
-  '03:00 PM - 11:00 PM',
-  '11:00 PM - 07:00 AM'
+const WEEKDAY_SHIFT_TIME_OPTIONS = [
+  '10:00 AM – 3:00 PM',
+  '3:00 PM – 9:00 PM'
 ];
 
+const WEEKEND_SHIFT_TIME_OPTIONS = [
+  '9:00 AM – 2:00 PM',
+  '2:00 PM – 10:00 PM'
+];
+
+const SHIFT_TIME_OPTIONS = [
+  ...WEEKDAY_SHIFT_TIME_OPTIONS,
+  ...WEEKEND_SHIFT_TIME_OPTIONS
+];
+
+const parseDualShiftTime = (rawShiftTime, rawShift) => {
+  const raw = String(rawShiftTime || '').trim();
+  if (raw.includes('|')) {
+    const [left = '', right = ''] = raw.split('|');
+    const wkdayShiftMatch = left.match(/\(([^)]+)\)/);
+    const wkendShiftMatch = right.match(/\(([^)]+)\)/);
+    const weekdayTime = left.includes('3:00 PM – 9:00 PM') || left.includes('3:00 PM - 9:00 PM')
+      ? WEEKDAY_SHIFT_TIME_OPTIONS[1]
+      : WEEKDAY_SHIFT_TIME_OPTIONS[0];
+    const weekendTime = right.includes('2:00 PM – 10:00 PM') || right.includes('2:00 PM - 10:00 PM')
+      ? WEEKEND_SHIFT_TIME_OPTIONS[1]
+      : WEEKEND_SHIFT_TIME_OPTIONS[0];
+    return {
+      weekdayShift: wkdayShiftMatch ? wkdayShiftMatch[1] : normalizeShiftOption(rawShift),
+      weekdayTime,
+      weekendShift: wkendShiftMatch ? wkendShiftMatch[1] : 'Morning',
+      weekendTime
+    };
+  }
+  const wkday = normalizeShiftOption(rawShift);
+  return {
+    weekdayShift: wkday,
+    weekdayTime: wkday === 'Evening' ? WEEKDAY_SHIFT_TIME_OPTIONS[1] : WEEKDAY_SHIFT_TIME_OPTIONS[0],
+    weekendShift: 'Morning',
+    weekendTime: WEEKEND_SHIFT_TIME_OPTIONS[0]
+  };
+};
+
 const FORM_DEPARTMENT_OPTIONS = ['Service', 'Management', 'Kitchen'];
-const FORM_SHIFT_OPTIONS = ['General Shift', 'Morning', 'Evening', 'Night'];
+const FORM_SHIFT_OPTIONS = ['Morning', 'Evening', 'General'];
+
+const normalizeShiftOption = (shift) => {
+  const value = String(shift || '').trim().toLowerCase();
+  if (value.includes('morning')) return 'Morning';
+  if (value.includes('evening') || value.includes('night')) return 'Evening';
+  return 'General';
+};
+
+const normalizeShiftTime = (shiftTime, shift) => {
+  const value = String(shiftTime || '').trim();
+  if (SHIFT_TIME_OPTIONS.includes(value)) return value;
+
+  const normalizedTime = value.toLowerCase().replace(/[–—]/g, '-');
+  if (normalizedTime.includes('9:00 am') || normalizedTime.includes('09:00 am')) return SHIFT_TIME_OPTIONS[2];
+  if (normalizedTime.includes('2:00 pm') || normalizedTime.includes('02:00 pm')) return SHIFT_TIME_OPTIONS[3];
+  if (normalizedTime.includes('3:00 pm') || normalizedTime.includes('03:00 pm')) {
+    return normalizeShiftOption(shift) === 'Evening' ? SHIFT_TIME_OPTIONS[1] : SHIFT_TIME_OPTIONS[0];
+  }
+  return normalizeShiftOption(shift) === 'Evening' ? SHIFT_TIME_OPTIONS[1] : SHIFT_TIME_OPTIONS[0];
+};
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ALPHABET_REGEX = /^[A-Za-z]+(?:\s+[A-Za-z]+)*$/;
@@ -62,6 +120,69 @@ const sanitizeEmployeeId = (val) =>
 
 const sanitizeSalaryNumber = (val) =>
   String(val || '').replace(/^₹\s*/, '').replace(/[^0-9,]/g, '').replace(/^,+/, '');
+
+const PENDING_STAFF_UPDATES_KEY = 'lunar_admin_staff_pending_updates_v1';
+const STAFF_SYNC_PENDING_MESSAGE = 'Staff changes are saved on this device and will sync when the staff database reconnects.';
+
+const readPendingStaffUpdates = () => {
+  try {
+    const pending = JSON.parse(localStorage.getItem(PENDING_STAFF_UPDATES_KEY) || '[]');
+    return Array.isArray(pending) ? pending : [];
+  } catch {
+    return [];
+  }
+};
+
+const writePendingStaffUpdates = (pending) => {
+  try {
+    localStorage.setItem(PENDING_STAFF_UPDATES_KEY, JSON.stringify(pending));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const queuePendingStaffUpdate = (member, localId, originalEmail) => {
+  const pending = readPendingStaffUpdates();
+  const localIdKey = String(localId);
+  const existingIndex = pending.findIndex((change) => String(change.localId) === localIdKey);
+  const existing = existingIndex >= 0 ? pending[existingIndex] : null;
+  const change = {
+    localId: localIdKey,
+    oldEmail: existing?.oldEmail || String(originalEmail || '').trim().toLowerCase(),
+    staff: member
+  };
+
+  if (existingIndex >= 0) pending[existingIndex] = change;
+  else pending.push(change);
+  return writePendingStaffUpdates(pending);
+};
+
+const clearPendingStaffUpdate = (localId) => {
+  const localIdKey = String(localId);
+  return writePendingStaffUpdates(
+    readPendingStaffUpdates().filter((change) => String(change.localId) !== localIdKey)
+  );
+};
+
+const getStaffApiError = (response, submittedEmail) => {
+  const data = response?.data;
+  if (typeof data === 'string' && data.trim()) return data;
+  if (data && typeof data === 'object') {
+    for (const key of ['detail', 'error', 'message']) {
+      const value = data[key];
+      if (typeof value === 'string' && value.trim()) return value;
+      if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+    }
+    for (const [field, rawValue] of Object.entries(data)) {
+      const value = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+      if (typeof value !== 'string' || !value.trim()) continue;
+      if (field === 'email' && value.trim().toLowerCase() === submittedEmail.toLowerCase()) continue;
+      return `${field}: ${value}`;
+    }
+  }
+  return response?.error || '';
+};
 
 const toDateInputValue = (val) => {
   const s = String(val || '').trim();
@@ -155,8 +276,8 @@ const getDutyStatus = (staff) => {
 const buildStaffAttendanceReport = (staff) => {
   const seed = Math.max(1, Number(staff?.id) || 1);
   const dutyStatus = getDutyStatus(staff);
-  const shiftName = staff?.shift || 'General Shift';
-  const shiftTime = staff?.shiftTime || KITCHEN_SHIFT_TIME_OPTIONS[0];
+  const shiftName = normalizeShiftOption(staff?.shift);
+  const shiftTime = normalizeShiftTime(staff?.shiftTime, staff?.shift);
 
   // Year (Jan-Dec 2026)
   const yearRows = MONTH_NAMES.map((month, idx) => {
@@ -229,12 +350,12 @@ const buildStaffAttendanceReport = (staff) => {
     rate: currentMonth.rate
   };
 
-  // Current Week (7 days matching live dutyStatus on Thursday/Today and weekly off on Sunday)
+  // Current Week (7 days matching live dutyStatus on Thursday/Today and weekly off on Monday)
   const leaveDayIdx = seed % 4 === 2 ? 1 : -1;
   const weekRows = WEEK_DAYS.map((entry, idx) => {
     let status = 'Present';
     let note = shiftTime;
-    if (idx === 6) {
+    if (idx === 0) {
       status = 'Off Duty';
       note = 'Weekly Off';
     } else if (idx === 3) {
@@ -281,10 +402,13 @@ const buildStaffAttendanceReport = (staff) => {
   };
 };
 
-export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
+export const StaffDirectoryAdmin = ({ activeSubTab = '', isManagerPortal = false }) => {
   const isAttendancePage = activeSubTab === 'attendance';
   const { getAdminStaff, saveAdminStaff } = useAdminDatabase();
   const [staffList, setStaffList] = useState(() => getAdminStaff() || []);
+  const [hasLiveStaffData, setHasLiveStaffData] = useState(false);
+  const [staffSyncError, setStaffSyncError] = useState('');
+  const [savingStaff, setSavingStaff] = useState(false);
 
   // Filter & Search States
   const [searchTerm, setSearchTerm] = useState('');
@@ -333,16 +457,107 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
     role: 'waiter',
     department: 'Service',
     phone: '',
-    shift: 'General Shift',
+    shift: 'General',
     status: 'Active',
     attendanceStatus: 'On Duty',
     salary: '',
     joined: '',
     station: KITCHEN_STATION_OPTIONS[0],
     designation: DEFAULT_ROLE_DESIGNATIONS.waiter,
-    shiftTime: KITCHEN_SHIFT_TIME_OPTIONS[0],
+    shiftTime: WEEKDAY_SHIFT_TIME_OPTIONS[0],
+    weekendShift: 'Morning',
+    weekendShiftTime: WEEKEND_SHIFT_TIME_OPTIONS[0],
     experienceTenure: ''
   });
+
+  useEffect(() => {
+    let isMounted = true;
+    let bootstrapComplete = false;
+    let requestInFlight = false;
+
+    const syncStaff = async () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      try {
+        const response = bootstrapComplete
+          ? await getStaff()
+          : await bootstrapStaff('manager-admin', staffList);
+        if (!isMounted) return;
+        if (!response.ok) {
+          setStaffSyncError(
+            readPendingStaffUpdates().length
+              ? STAFF_SYNC_PENDING_MESSAGE
+              : response.error || 'Staff database is unavailable. Changes cannot be synchronized yet.'
+          );
+          return;
+        }
+
+        let remoteStaff = bootstrapComplete ? response.data : response.data?.staff;
+        if (!Array.isArray(remoteStaff)) {
+          setStaffSyncError('The staff database returned an invalid response.');
+          return;
+        }
+
+        bootstrapComplete = true;
+        setHasLiveStaffData(true);
+        const pendingUpdates = readPendingStaffUpdates();
+        const remainingUpdates = [];
+        for (const pendingUpdate of pendingUpdates) {
+          const member = pendingUpdate.staff;
+          if (!member) continue;
+          const oldEmail = String(pendingUpdate.oldEmail || '').trim().toLowerCase();
+          const memberEmail = String(member.email || '').trim().toLowerCase();
+          const existingIndex = remoteStaff.findIndex(
+            (staff) => String(staff.email || '').trim().toLowerCase() === oldEmail
+          );
+          const newEmailIndex = remoteStaff.findIndex(
+            (staff) => String(staff.email || '').trim().toLowerCase() === memberEmail
+          );
+          const matchedIndex = existingIndex >= 0 ? existingIndex : newEmailIndex;
+          const matchedStaff = matchedIndex >= 0 ? remoteStaff[matchedIndex] : null;
+          const syncResponse = matchedStaff
+            ? await updateStaff(matchedStaff.id, { ...member, id: matchedStaff.id })
+            : await createStaff(member);
+
+          if (syncResponse?.ok && syncResponse.data?.id) {
+            const syncedMember = syncResponse.data;
+            if (matchedIndex >= 0) remoteStaff[matchedIndex] = syncedMember;
+            else remoteStaff = [syncedMember, ...remoteStaff];
+          } else {
+            remainingUpdates.push(pendingUpdate);
+          }
+        }
+        const pendingQueueSaved = writePendingStaffUpdates(remainingUpdates);
+        const serializedStaff = JSON.stringify(remoteStaff);
+        setStaffList((current) => (JSON.stringify(current) === serializedStaff ? current : remoteStaff));
+        if (JSON.stringify(getAdminStaff() || []) !== serializedStaff) saveAdminStaff(remoteStaff);
+        setStaffSyncError(
+          remainingUpdates.length || !pendingQueueSaved
+            ? STAFF_SYNC_PENDING_MESSAGE
+            : ''
+        );
+      } catch {
+        if (isMounted) setStaffSyncError('Staff database is unavailable. Changes cannot be synchronized yet.');
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    const onStaffUpdated = () => { void syncStaff(); };
+    window.addEventListener('focus', onStaffUpdated);
+    window.addEventListener('lunar-staff-updated', onStaffUpdated);
+    window.addEventListener('storage', onStaffUpdated);
+    const intervalId = window.setInterval(syncStaff, 4000);
+    void syncStaff();
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onStaffUpdated);
+      window.removeEventListener('lunar-staff-updated', onStaffUpdated);
+      window.removeEventListener('storage', onStaffUpdated);
+    };
+  }, []);
 
   // Dynamic filter options derived strictly from existing staffList data (excluding Bartender)
   const roleOptions = useMemo(
@@ -367,7 +582,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
     ],
     [staffList]
   );
-  const shiftOptions = ['All', 'General Shift', 'Morning', 'Evening', 'Night'];
+  const shiftOptions = ['All', ...FORM_SHIFT_OPTIONS];
 
   // Metric cards computed from exact staffList data
   const metricCards = useMemo(() => {
@@ -380,7 +595,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
     return [
       {
         label: 'Total Staff',
-        count: String(staffList.length),
+        count: hasLiveStaffData ? String(staffList.length) : '—',
         icon: Users,
         bg: 'bg-[#FDF2F4]',
         text: 'text-[#8B1E3F]',
@@ -388,7 +603,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       },
       {
         label: isAttendancePage ? 'On Duty' : 'Active',
-        count: String(activeCount),
+        count: hasLiveStaffData ? String(activeCount) : '—',
         icon: Check,
         bg: 'bg-[#DCFCE7]',
         text: 'text-[#16A34A]',
@@ -396,7 +611,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       },
       {
         label: 'Departments',
-        count: String(deptCount),
+        count: hasLiveStaffData ? String(deptCount) : '—',
         icon: Briefcase,
         bg: 'bg-[#FEF3C7]',
         text: 'text-[#D97706]',
@@ -404,14 +619,14 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       },
       {
         label: 'Shifts',
-        count: String(shiftCount),
+        count: hasLiveStaffData ? String(shiftCount) : '—',
         icon: Clock,
         bg: 'bg-[#F3E8FF]',
         text: 'text-[#9333EA]',
         border: 'border-[#E9D5FF]'
       }
     ];
-  }, [staffList, isAttendancePage]);
+  }, [staffList, isAttendancePage, hasLiveStaffData]);
 
   const handleSort = (key) => {
     setSortConfig((prev) => ({
@@ -426,8 +641,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       if (roleFilter !== 'All' && s.role !== roleFilter) return false;
       if (departmentFilter !== 'All' && (s.department || 'Service') !== departmentFilter) return false;
       if (shiftFilter !== 'All') {
-        const staffShift = String(s.shift || '').toLowerCase();
-        if (!staffShift.includes(shiftFilter.toLowerCase())) return false;
+        if (normalizeShiftOption(s.shift) !== shiftFilter) return false;
       }
       if (statusFilter !== 'All') {
         const currentStatus = isAttendancePage ? getDutyStatus(s) : s.status;
@@ -488,14 +702,16 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       role: 'waiter',
       department: 'Service',
       phone: '',
-      shift: 'General Shift',
+      shift: 'General',
       status: 'Active',
       attendanceStatus: 'On Duty',
       salary: '',
       joined: '',
       station: KITCHEN_STATION_OPTIONS[0],
       designation: DEFAULT_ROLE_DESIGNATIONS.waiter,
-      shiftTime: KITCHEN_SHIFT_TIME_OPTIONS[0],
+      shiftTime: WEEKDAY_SHIFT_TIME_OPTIONS[0],
+      weekendShift: 'Morning',
+      weekendShiftTime: WEEKEND_SHIFT_TIME_OPTIONS[0],
       experienceTenure: ''
     });
     setAddModalOpen(true);
@@ -504,6 +720,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
   const handleOpenEdit = (staff) => {
     setEditingStaff(staff);
     setFormErrors({});
+    const parsedShift = parseDualShiftTime(staff.shiftTime, staff.shift);
     setStaffForm({
       name: sanitizeAlphabets(staff.name || ''),
       employeeId: sanitizeEmployeeId(getStaffEmployeeId(staff)),
@@ -511,21 +728,23 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       role: staff.role || 'waiter',
       department: getDisplayDepartment(staff),
       phone: staff.phone || '',
-      shift: staff.shift || 'General Shift',
+      shift: isAdminRole(staff.role) ? (staff.shift || 'General') : parsedShift.weekdayShift,
       status: staff.status || 'Active',
       attendanceStatus: getDutyStatus(staff),
       salary: sanitizeSalaryNumber(staff.salary || ''),
       joined: toDateInputValue(staff.joined || ''),
       station: staff.station || KITCHEN_STATION_OPTIONS[0],
       designation: sanitizeAlphabets(getStaffDesignation(staff)),
-      shiftTime: staff.shiftTime || KITCHEN_SHIFT_TIME_OPTIONS[0],
+      shiftTime: parsedShift.weekdayTime,
+      weekendShift: parsedShift.weekendShift,
+      weekendShiftTime: parsedShift.weekendTime,
       experienceTenure:
         staff.experienceTenure || (staff.joined ? `4 Years (Joined ${staff.joined})` : '')
     });
     setAddModalOpen(true);
   };
 
-  const handleSaveStaff = (e) => {
+  const handleSaveStaff = async (e) => {
     e.preventDefault();
     const isAdmin = isAdminRole(staffForm.role);
     const isKitchen = isKitchenStaffRecord(staffForm);
@@ -576,9 +795,12 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
       cleanDesignation || DEFAULT_ROLE_DESIGNATIONS[roleKey] || '';
     const formattedSalary = cleanSalary ? `₹${cleanSalary}` : '';
     const formattedJoined = formatDisplayDate(cleanJoinedIso);
+    const weekdayTimeOnly = String(staffForm.shiftTime || WEEKDAY_SHIFT_TIME_OPTIONS[0]).replace(/^.*?·\s*/, '');
+    const weekendTimeOnly = String(staffForm.weekendShiftTime || WEEKEND_SHIFT_TIME_OPTIONS[0]).replace(/^.*?·\s*/, '');
+    const combinedShiftTime = `Tue-Fri (${staffForm.shift}): ${weekdayTimeOnly} | Sat-Sun (${staffForm.weekendShift}): ${weekendTimeOnly}`;
     const nonAdminFields = !isAdmin
       ? {
-          shiftTime: staffForm.shiftTime || KITCHEN_SHIFT_TIME_OPTIONS[0],
+          shiftTime: combinedShiftTime.slice(0, 100),
           salary: formattedSalary,
           joined: formattedJoined
         }
@@ -590,34 +812,41 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
         }
       : {};
 
-    let updated;
+    let memberToSave;
     if (editingStaff) {
-      updated = staffList.map((s) =>
-        s.id === editingStaff.id
-          ? {
-              ...s,
-              name: cleanName,
-              employeeId: isAdmin
-                ? ''
-                : (cleanEmployeeId || `EMP-${1000 + (Number(editingStaff.id) || 0)}`),
-              email: cleanEmail,
-              role: staffForm.role.trim() || 'waiter',
-              department: staffForm.department.trim() || 'Service',
-              phone: staffForm.phone.trim() || '+91 98765 00000',
-              shift: staffForm.shift.trim() || 'General Shift',
-              designation: resolvedDesignation,
-              status: isAttendancePage ? s.status : staffForm.status,
-              attendanceStatus: isAttendancePage
-                ? staffForm.attendanceStatus
-                : (s.attendanceStatus || (staffForm.status === 'Inactive' ? 'Off Duty' : 'On Duty')),
-              ...nonAdminFields,
-              ...kitchenFields
-            }
-          : s
-      );
+      const existing = staffList.find((staff) => String(staff.id) === String(editingStaff.id));
+      if (!existing) {
+        setFormErrors({ api: 'This staff member is no longer in the shared staff list. Refreshing the list; please try again.' });
+        void getStaff().then((response) => {
+          if (response.ok && Array.isArray(response.data)) {
+            setStaffList(response.data);
+            saveAdminStaff(response.data);
+          }
+        });
+        return;
+      }
+      memberToSave = {
+        ...existing,
+        name: cleanName,
+        employeeId: isAdmin
+          ? ''
+          : (cleanEmployeeId || existing.employeeId || `EMP-${1000 + (Number(editingStaff.id) || 0)}`),
+        email: cleanEmail,
+        role: staffForm.role.trim() || 'waiter',
+        department: staffForm.department.trim() || 'Service',
+        phone: staffForm.phone.trim() || '+91 98765 00000',
+        shift: isAdmin ? (staffForm.shift.trim() || 'General') : normalizeShiftOption(staffForm.shift),
+        designation: resolvedDesignation,
+        status: isAttendancePage ? existing.status : staffForm.status,
+        attendanceStatus: isAttendancePage
+          ? staffForm.attendanceStatus
+          : (staffForm.status === 'Inactive' ? 'Off Duty' : (existing.attendanceStatus || 'On Duty')),
+        ...nonAdminFields,
+        ...kitchenFields
+      };
     } else {
       const nextId = staffList.reduce((max, s) => Math.max(max, Number(s.id) || 0), 0) + 1;
-      const newMember = {
+      memberToSave = {
         id: nextId,
         name: cleanName,
         employeeId: isAdmin ? '' : (cleanEmployeeId || `EMP-${1000 + nextId}`),
@@ -625,7 +854,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
         role: staffForm.role.trim() || 'waiter',
         department: staffForm.department.trim() || 'Service',
         phone: staffForm.phone.trim() || '+91 98765 00000',
-        shift: staffForm.shift.trim() || 'General Shift',
+        shift: isAdmin ? (staffForm.shift.trim() || 'General') : normalizeShiftOption(staffForm.shift),
         designation: resolvedDesignation,
         status: isAttendancePage ? 'Active' : staffForm.status,
         attendanceStatus: isAttendancePage
@@ -634,13 +863,54 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
         ...nonAdminFields,
         ...kitchenFields
       };
-      updated = [...staffList, newMember];
     }
 
-    setStaffList(updated);
-    if (saveAdminStaff) saveAdminStaff(updated);
-    setAddModalOpen(false);
-    setEditingStaff(null);
+    setSavingStaff(true);
+    try {
+      const response = editingStaff
+        ? await updateStaff(editingStaff.id, memberToSave)
+        : await createStaff(memberToSave);
+      if (editingStaff && response?.fallback) {
+        const queued = queuePendingStaffUpdate(memberToSave, editingStaff.id, editingStaff.email);
+        if (!queued) {
+          setFormErrors({ api: 'The staff database is unavailable and this change could not be saved on this device.' });
+          return;
+        }
+
+        const updated = staffList.map((staff) =>
+          String(staff.id) === String(editingStaff.id) ? memberToSave : staff
+        );
+        setStaffList(updated);
+        saveAdminStaff(updated);
+        setStaffSyncError(STAFF_SYNC_PENDING_MESSAGE);
+        window.dispatchEvent(new Event('lunar-staff-updated'));
+        setAddModalOpen(false);
+        setEditingStaff(null);
+        return;
+      }
+      if (!response.ok || !response.data?.id) {
+        const serverError = getStaffApiError(response, cleanEmail);
+        setFormErrors({ api: serverError || 'Staff changes could not be saved to the database. Please retry.' });
+        return;
+      }
+
+      const savedMember = response.data;
+      if (editingStaff) clearPendingStaffUpdate(editingStaff.id);
+      const updated = editingStaff
+        ? staffList.map((staff) => String(staff.id) === String(editingStaff.id) ? savedMember : staff)
+        : [savedMember, ...staffList];
+      setStaffList(updated);
+      if (!editingStaff) setCurrentPage(1);
+      saveAdminStaff(updated);
+      setStaffSyncError('');
+      window.dispatchEvent(new Event('lunar-staff-updated'));
+      setAddModalOpen(false);
+      setEditingStaff(null);
+    } catch {
+      setFormErrors({ api: 'Staff changes could not be saved to the database. Check the connection and retry.' });
+    } finally {
+      setSavingStaff(false);
+    }
   };
 
   const pageHeading =
@@ -661,6 +931,11 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
           <p className="text-xs sm:text-sm font-medium text-[#7A6E71] mt-1">
             Manage service waitstaff, chefs, managers, and access levels.
           </p>
+          {staffSyncError && (
+            <p role="alert" className="text-xs font-semibold text-[#B91C1C] mt-2">
+              {staffSyncError}
+            </p>
+          )}
         </div>
 
         <button
@@ -942,7 +1217,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
 
                     {/* Shift */}
                     <td className="py-3.5 px-4 font-medium text-xs text-[#2D151E] whitespace-nowrap text-left">
-                      {s.shift}
+                      {isAttendancePage ? normalizeShiftOption(s.shift) : s.shift}
                     </td>
 
                     {/* Status Pill Badge */}
@@ -998,14 +1273,16 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                         >
                           View
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(s)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full border border-[#EFE6DE] bg-white text-xs font-semibold text-[#33151C] hover:bg-[#FDF2F4] hover:text-[#5B1123] transition-colors cursor-pointer shadow-2xs"
-                        >
-                          <Pencil size={12} className="text-[#6C5A59]" />
-                          <span>Edit</span>
-                        </button>
+                        {!(isManagerPortal && ['admin', 'manager'].includes(String(s.role || '').trim().toLowerCase())) && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(s)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full border border-[#EFE6DE] bg-white text-xs font-semibold text-[#33151C] hover:bg-[#FDF2F4] hover:text-[#5B1123] transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <Pencil size={12} className="text-[#6C5A59]" />
+                            <span>Edit</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1022,11 +1299,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
         </div>
 
         {/* Pagination Bar matching Reference Image 2 */}
-        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-          <p className="text-xs text-[#7A6E71] font-medium">
-            Showing {filteredStaff.length > 0 ? (safePage - 1) * itemsPerPage + 1 : 0} - {Math.min(safePage * itemsPerPage, filteredStaff.length)} of {filteredStaff.length} staff
-          </p>
-
+        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
           <div className="flex items-center gap-1.5 select-none">
             <button
               type="button"
@@ -1121,7 +1394,7 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
               const designationLabel = getStaffDesignation(viewingStaff) || null;
               const displayDepartment = getDisplayDepartment(viewingStaff);
               const kitchenStation = viewingStaff.station || KITCHEN_STATION_OPTIONS[0];
-              const kitchenShiftTime = viewingStaff.shiftTime || KITCHEN_SHIFT_TIME_OPTIONS[0];
+              const kitchenShiftTime = normalizeShiftTime(viewingStaff.shiftTime, viewingStaff.shift);
               const kitchenExperienceTenure =
                 viewingStaff.experienceTenure ||
                 (viewingStaff.joined ? `4 Years (Joined ${viewingStaff.joined})` : '—');
@@ -1171,20 +1444,44 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                       <span className="font-semibold text-[#33151C]">{designationLabel}</span>
                     </div>
                   )}
-                  <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
-                    <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
-                      <Clock size={13} /> Shift
-                    </span>
-                    <span className="font-semibold text-[#33151C]">{viewingStaff.shift}</span>
-                  </div>
-                  {!isAdminCard && (
+                  {isAdminCard ? (
                     <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
                       <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
-                        <Clock size={13} /> Shift Time
+                        <Clock size={13} /> Shift
                       </span>
-                      <span className="font-semibold text-[#33151C]">{kitchenShiftTime}</span>
+                      <span className="font-semibold text-[#33151C]">{viewingStaff.shift}</span>
                     </div>
-                  )}
+                  ) : (() => {
+                    const parsedViewShift = parseDualShiftTime(viewingStaff.shiftTime, viewingStaff.shift);
+                    return (
+                      <>
+                        <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
+                          <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
+                            <Clock size={13} /> Shift (Tue - Fri)
+                          </span>
+                          <span className="font-semibold text-[#33151C]">{parsedViewShift.weekdayShift}</span>
+                        </div>
+                        <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
+                          <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
+                            <Clock size={13} /> Shift Time (Tue - Fri)
+                          </span>
+                          <span className="font-semibold text-[#33151C]">{parsedViewShift.weekdayTime}</span>
+                        </div>
+                        <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
+                          <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
+                            <Clock size={13} /> Shift (Sat - Sun)
+                          </span>
+                          <span className="font-semibold text-[#33151C]">{parsedViewShift.weekendShift}</span>
+                        </div>
+                        <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
+                          <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
+                            <Clock size={13} /> Shift Time (Sat - Sun)
+                          </span>
+                          <span className="font-semibold text-[#33151C]">{parsedViewShift.weekendTime}</span>
+                        </div>
+                      </>
+                    );
+                  })()}
                   {!isAdminCard && (
                     <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
                       <span className="text-[#7A6E71]">Salary</span>
@@ -1406,6 +1703,11 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
             </div>
 
             <form onSubmit={handleSaveStaff} noValidate className="p-6 space-y-3.5 text-xs max-h-[82vh] overflow-y-auto">
+              {formErrors.api && (
+                <p role="alert" className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+                  {formErrors.api}
+                </p>
+              )}
               <div className={isAdminRole(staffForm.role) ? '' : 'grid grid-cols-2 gap-3'}>
                 <div>
                   <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
@@ -1548,14 +1850,14 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
-                    Shift
+                    {isAdminRole(staffForm.role) ? 'Shift' : 'Shift (Tue - Fri)'}
                   </label>
                   {isAdminRole(staffForm.role) ? (
                     <input
                       type="text"
                       value={staffForm.shift}
                       onChange={(e) => setStaffForm({ ...staffForm, shift: e.target.value })}
-                      placeholder="General Shift"
+                      placeholder="General"
                       className="w-full px-3.5 py-2 rounded-xl border border-[#EFE6DE] text-[#33151C] focus:outline-none focus:border-[#5B1123]"
                     />
                   ) : (
@@ -1567,9 +1869,6 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                       {FORM_SHIFT_OPTIONS.map((sh) => (
                         <option key={sh} value={sh}>{sh}</option>
                       ))}
-                      {staffForm.shift && !FORM_SHIFT_OPTIONS.includes(staffForm.shift) && (
-                        <option value={staffForm.shift}>{staffForm.shift}</option>
-                      )}
                     </select>
                   )}
                 </div>
@@ -1659,14 +1958,14 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
-                        Shift Time
+                        Shift Time (Tue - Fri)
                       </label>
                       <select
                         value={staffForm.shiftTime}
                         onChange={(e) => setStaffForm({ ...staffForm, shiftTime: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
                       >
-                        {KITCHEN_SHIFT_TIME_OPTIONS.map((time) => (
+                        {WEEKDAY_SHIFT_TIME_OPTIONS.map((time) => (
                           <option key={time} value={time}>{time}</option>
                         ))}
                       </select>
@@ -1711,14 +2010,47 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
-                      Shift Time
+                      Shift Time (Tue - Fri)
                     </label>
                     <select
                       value={staffForm.shiftTime}
                       onChange={(e) => setStaffForm({ ...staffForm, shiftTime: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
                     >
-                      {KITCHEN_SHIFT_TIME_OPTIONS.map((time) => (
+                      {WEEKDAY_SHIFT_TIME_OPTIONS.map((time) => (
+                        <option key={time} value={time}>{time}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {!isAdminRole(staffForm.role) && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
+                      Shift (Sat - Sun)
+                    </label>
+                    <select
+                      value={staffForm.weekendShift}
+                      onChange={(e) => setStaffForm({ ...staffForm, weekendShift: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
+                    >
+                      {FORM_SHIFT_OPTIONS.map((sh) => (
+                        <option key={sh} value={sh}>{sh}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#6C5A59] uppercase tracking-wide mb-1">
+                      Shift Time (Sat - Sun)
+                    </label>
+                    <select
+                      value={staffForm.weekendShiftTime}
+                      onChange={(e) => setStaffForm({ ...staffForm, weekendShiftTime: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-[#EFE6DE] text-[#33151C] bg-white focus:outline-none focus:border-[#5B1123]"
+                    >
+                      {WEEKEND_SHIFT_TIME_OPTIONS.map((time) => (
                         <option key={time} value={time}>{time}</option>
                       ))}
                     </select>
@@ -1786,9 +2118,10 @@ export const StaffDirectoryAdmin = ({ activeSubTab = '' }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#5B1123] text-white font-semibold hover:bg-[#73162C] cursor-pointer"
+                  disabled={savingStaff}
+                  className="px-5 py-2 rounded-xl bg-[#5B1123] text-white font-semibold hover:bg-[#73162C] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  {editingStaff ? 'Save Changes' : 'Save Staff'}
+                  {savingStaff ? 'Saving…' : editingStaff ? 'Save Changes' : 'Save Staff'}
                 </button>
               </div>
             </form>

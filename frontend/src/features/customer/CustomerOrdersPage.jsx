@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import CustomerNavTabs from '../../components/layout/CustomerNavTabs';
@@ -11,9 +11,18 @@ import {
   writeOrderStage,
   readPaymentReceipt,
   writePaymentReceipt,
+  clearAllOrderFlowStorage,
+  markQrBookingDeactivated,
   normalizeTableCode,
   QR_ORDER_ID_KEY
 } from '../../utils/orderFlowStorage';
+import {
+  computeRemainingSeconds,
+  readLatestTimerForOrders,
+  KITCHEN_TIMER_STATE_KEY,
+  KITCHEN_TIMER_BY_ORDER_KEY
+} from '../../utils/kitchenTimerStorage';
+import { writeTableStatusOverride, getTableAdvanceDeduction } from '../../utils/tableReservations';
 import {
   Calendar,
   Clock,
@@ -32,7 +41,9 @@ import {
   Users,
   MapPin,
   CalendarCheck,
-  ExternalLink
+  ExternalLink,
+  Printer,
+  Receipt
 } from 'lucide-react';
 
 // Exact baseline orders and bookings matching Reference Image
@@ -138,6 +149,62 @@ const REFERENCE_ORDERS = [
   }
 ];
 
+const MENU_STATION_CATEGORIES = [
+  'Main Course',
+  'Vegetarian',
+  'Beverages',
+  'Italian',
+  'American',
+  'Japanese',
+  'Chinese',
+  'Desserts',
+  'Combo',
+  'Promo'
+];
+
+const resolveOrderStation = (item) => {
+  if (item?.category && MENU_STATION_CATEGORIES.includes(item.category)) return item.category;
+  if (item?.station && MENU_STATION_CATEGORIES.includes(item.station)) return item.station;
+  const d = String(item?.details || '').toLowerCase();
+  if (d.includes('combo') || d.includes('platter') || d.includes('thali')) return 'Combo';
+  if (d.includes('promo') || d.includes('offer')) return 'Promo';
+  if (d.includes('coffee') || d.includes('tea') || d.includes('mocktail') || d.includes('lassi') || d.includes('wine') || d.includes('juice') || d.includes('cappuccino') || d.includes('pellegrino')) return 'Beverages';
+  if (d.includes('tiramisu') || d.includes('cake') || d.includes('cheesecake') || d.includes('chocolate') || d.includes('dessert') || d.includes('lava')) return 'Desserts';
+  if (d.includes('sushi') || d.includes('ramen') || d.includes('tempura') || d.includes('teriyaki')) return 'Japanese';
+  if (d.includes('dim sum') || d.includes('noodles') || d.includes('manchurian') || d.includes('fried rice')) return 'Chinese';
+  if (d.includes('burger') || d.includes('fries') || d.includes('wings') || d.includes('tacos') || d.includes('nachos') || d.includes('sandwich')) return 'American';
+  if (d.includes('pizza') || d.includes('pasta') || d.includes('risotto') || d.includes('fettuccine') || d.includes('lasagna') || d.includes('parmigiana') || d.includes('bruschetta')) return 'Italian';
+  if (d.includes('veg') || d.includes('paneer') || d.includes('salad') || d.includes('mushroom') || d.includes('tofu')) return 'Vegetarian';
+  return 'Main Course';
+};
+
+const resolveOrderStatusInfo = (item) => {
+  const raw = item?.status
+    ? String(item.status)
+    : item?.isPending
+      ? 'Preparing'
+      : item?.type === 'cancelled'
+        ? 'Cancelled'
+        : 'Served';
+  const s = raw.toLowerCase();
+  if (s === 'delayed') {
+    return { label: 'Delayed', cls: 'bg-[#FEECEB] text-[#DC2626] border-[#FBC5C2]' };
+  }
+  if (s === 'preparing' || s === 'in progress') {
+    return { label: raw, cls: 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]' };
+  }
+  if (s === 'ready') {
+    return { label: raw, cls: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]' };
+  }
+  if (s === 'cancelled') {
+    return { label: raw, cls: 'bg-[#FEECEB] text-[#DC2626] border-[#FBC5C2]' };
+  }
+  if (s === 'pending' || s === 'placed') {
+    return { label: raw, cls: 'bg-[#FFF4E5] text-[#B45309] border-[#FDE1BF]' };
+  }
+  return { label: raw, cls: 'bg-[#E8F8EE] text-[#16A34A] border-[#BFF0D2]' };
+};
+
 // Swipeable table row component (Swipe LHS <-> RHS triggers delete; delete icon removed per Req 1)
 const SwipeableOrderRow = ({ item, onInitiateDelete, renderOrderTypeBadge }) => {
   const [startX, setStartX] = useState(0);
@@ -217,10 +284,10 @@ const SwipeableOrderRow = ({ item, onInitiateDelete, renderOrderTypeBadge }) => 
         transition: isDragging ? 'none' : 'transform 0.22s ease, background-color 0.2s ease',
       }}
     >
-      {/* Date & Time */}
+      {/* Time */}
       <td className="py-4 px-4 text-[#2D2224] whitespace-nowrap font-medium">
         <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-[#D84E5F] shrink-0" />
+          <Clock className="w-4 h-4 text-[#D84E5F] shrink-0" />
           <span>{item.dateTime}</span>
           {item.isPending && (
             <span className="text-[10px] bg-[#FABE24] text-[#4A0D1B] font-extrabold px-1.5 py-0.5 rounded-md uppercase tracking-wider animate-pulse">
@@ -232,17 +299,52 @@ const SwipeableOrderRow = ({ item, onInitiateDelete, renderOrderTypeBadge }) => 
 
       {/* Order Type */}
       <td className="py-4 px-4 whitespace-nowrap">
-        {renderOrderTypeBadge(item.type)}
+        {renderOrderTypeBadge(item.type, item.category)}
+      </td>
+
+      {/* Station */}
+      <td className="py-4 px-4 whitespace-nowrap">
+        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-[#FAF0EB] text-[#5B1121] border border-[#E8DDD8]">
+          {resolveOrderStation(item)}
+        </span>
       </td>
 
       {/* Order Details */}
       <td className="py-4 px-4 text-[#2D2224] font-medium">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {item.type !== 'booking' && !String(item.details || '').toLowerCase().startsWith('table ') && (
             <FoodTypeSymbol isVeg={resolveDishIsVeg(item.details, item.veg)} size="sm" />
           )}
-          <span>{item.details}</span>
+          <span className={String(item.itemStatus || '').toLowerCase() === 'cancelled' ? 'line-through text-[#9CA3AF]' : ''}>
+            {item.details}
+          </span>
+          {String(item.itemStatus || '').toLowerCase() === 'cancelled' && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+              Cancelled
+            </span>
+          )}
         </div>
+        {String(item.itemStatus || '').toLowerCase() === 'cancelled' && item.cancelReason && (
+          <p className="text-[11px] font-medium text-[#B91C1C] mt-1">
+            Reason: {item.cancelReason}
+          </p>
+        )}
+      </td>
+
+      {/* Customization */}
+      <td className="py-4 px-4 text-xs text-[#796B6E]">
+        {(() => {
+          const cleanNote =
+            item.notes && !String(item.notes).startsWith('Customer QR Order for Table ')
+              ? item.notes
+              : '';
+          const displayCustom = item.customization || cleanNote || item.specialRequests;
+          return displayCustom ? (
+            <span className="font-medium text-[#5B1121]">{displayCustom}</span>
+          ) : (
+            <span className="italic text-[#A99B9A]">Standard</span>
+          );
+        })()}
       </td>
 
       {/* Qty */}
@@ -250,7 +352,7 @@ const SwipeableOrderRow = ({ item, onInitiateDelete, renderOrderTypeBadge }) => 
         {item.qty}
       </td>
 
-      {/* Amount (Delete icon removed per Req 1) */}
+      {/* Amount */}
       <td className="py-4 px-4 text-right pr-6 font-bold text-[#2D2224]">
         ₹{Number(item.amount || 0).toFixed(2)}
       </td>
@@ -350,14 +452,24 @@ const SwipeableMobileOrderCard = ({ item, onInitiateDelete, renderOrderTypeBadge
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {item.type !== 'booking' && !String(item.details || '').toLowerCase().startsWith('table ') && (
               <FoodTypeSymbol isVeg={resolveDishIsVeg(item.details, item.veg)} size="sm" />
             )}
-            <p className="font-semibold text-sm text-[#2D2224] leading-snug">
+            <p className={`font-semibold text-sm leading-snug ${String(item.itemStatus || '').toLowerCase() === 'cancelled' ? 'line-through text-[#9CA3AF]' : 'text-[#2D2224]'}`}>
               {item.details}
             </p>
+            {String(item.itemStatus || '').toLowerCase() === 'cancelled' && (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+                Cancelled
+              </span>
+            )}
           </div>
+          {String(item.itemStatus || '').toLowerCase() === 'cancelled' && item.cancelReason && (
+            <p className="text-[11px] font-medium text-[#B91C1C] mt-0.5">
+              Reason: {item.cancelReason}
+            </p>
+          )}
           <div className="flex items-center gap-1.5 text-[11px] text-[#796B6E] mt-1">
             <Calendar className="w-3 h-3 text-[#D84E5F] shrink-0" />
             <span className="truncate">{item.dateTime}</span>
@@ -372,7 +484,7 @@ const SwipeableMobileOrderCard = ({ item, onInitiateDelete, renderOrderTypeBadge
 
       <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#F5EDE8]">
         <div className="flex items-center gap-2 flex-wrap">
-          {renderOrderTypeBadge(item.type)}
+          {renderOrderTypeBadge(item.type, item.category)}
           <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#FAF0EB] text-[#5B1121]">
             Qty: {item.qty}
           </span>
@@ -441,23 +553,153 @@ export const CustomerOrdersPage = () => {
     orders,
     sessions,
     bookings,
+    tables = [],
+    payments = [],
     startTableSession,
     placeOrder,
     updateOrderItems,
+    updateOrderStatus,
     deleteOrder,
-    settleSessionPayment
+    settleSessionPayment,
+    updateBooking,
+    submitOrderPayment,
+    updateOrderNote
   } = useAppStore();
 
   const verifiedQr = readVerifiedQrSession();
   const [orderStage, setOrderStage] = useState(() => readOrderStage(verifiedQr));
   const [paymentReceipt, setPaymentReceipt] = useState(() => readPaymentReceipt(verifiedQr));
   const [paymentModalGroup, setPaymentModalGroup] = useState(null);
+  const [invoiceModalData, setInvoiceModalData] = useState(null);
 
   // Header filter toggle: 'today' | 'previous'
   const [periodFilter, setPeriodFilter] = useState('today');
 
   // Category tab filter: 'all' | 'dining' | 'booking' | 'cancelled'
   const [activeTab, setActiveTab] = useState('all');
+
+  // Card-level Status filter panel (non-dropdown pill bar triggered by Status button)
+  const [openStatusCardId, setOpenStatusCardId] = useState(null);
+  const [cardStatusFilter, setCardStatusFilter] = useState({});
+
+  // 30-minute Preparing Time countdown timer (starts only after Kitchen accepts; pauses on Hold/Pause and stays synced across refreshes)
+  const activeKitchenOrderIds = useMemo(
+    () =>
+      orders
+        .filter((o) => ['preparing', 'on hold'].includes(String(o.status || '').toLowerCase()))
+        .map((o) => o.id),
+    [orders]
+  );
+  const hasPreparingOrder = activeKitchenOrderIds.length > 0;
+  const hasAnyOnHoldOrder = useMemo(
+    () => orders.some((o) => String(o.status || '').toLowerCase() === 'on hold') &&
+          !orders.some((o) => String(o.status || '').toLowerCase() === 'preparing'),
+    [orders]
+  );
+  const [prepSecondsLeft, setPrepSecondsLeft] = useState(() => {
+    const saved = readLatestTimerForOrders([]);
+    return saved ? computeRemainingSeconds(saved, 30 * 60) : 30 * 60;
+  });
+  const [isKitchenTimerPaused, setIsKitchenTimerPaused] = useState(() => {
+    const saved = readLatestTimerForOrders([]);
+    return saved ? saved.isRunning === false : false;
+  });
+  const prevHasPreparingRef = React.useRef(false);
+
+  useEffect(() => {
+    const applyTimerEntry = (entry) => {
+      if (!entry) return;
+      setIsKitchenTimerPaused(entry.isRunning === false);
+      setPrepSecondsLeft(computeRemainingSeconds(entry, 30 * 60));
+    };
+
+    const existing = readLatestTimerForOrders(activeKitchenOrderIds);
+    if (existing) {
+      applyTimerEntry(existing);
+    }
+
+    const handleStorage = (e) => {
+      if (e.key === KITCHEN_TIMER_STATE_KEY && e.newValue) {
+        try {
+          applyTimerEntry(JSON.parse(e.newValue));
+        } catch {}
+      } else if (e.key === KITCHEN_TIMER_BY_ORDER_KEY) {
+        const latest = readLatestTimerForOrders(activeKitchenOrderIds);
+        if (latest) applyTimerEntry(latest);
+      }
+    };
+    const handleCustom = (e) => applyTimerEntry(e.detail);
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('lunar-kitchen-timer-sync', handleCustom);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('lunar-kitchen-timer-sync', handleCustom);
+    };
+  }, [activeKitchenOrderIds]);
+
+  useEffect(() => {
+    if (hasPreparingOrder && !prevHasPreparingRef.current) {
+      const saved = readLatestTimerForOrders(activeKitchenOrderIds);
+      if (saved) {
+        setPrepSecondsLeft(computeRemainingSeconds(saved, 30 * 60));
+        setIsKitchenTimerPaused(saved.isRunning === false);
+      } else {
+        setPrepSecondsLeft(30 * 60);
+        setIsKitchenTimerPaused(false);
+      }
+    }
+    prevHasPreparingRef.current = hasPreparingOrder;
+    if (!hasPreparingOrder || isKitchenTimerPaused || hasAnyOnHoldOrder) return;
+    const timer = setInterval(() => {
+      const saved = readLatestTimerForOrders(activeKitchenOrderIds);
+      if (saved) {
+        setPrepSecondsLeft(computeRemainingSeconds(saved, 30 * 60));
+      } else {
+        setPrepSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasPreparingOrder, isKitchenTimerPaused, hasAnyOnHoldOrder, activeKitchenOrderIds]);
+
+  const formatPrepTimer = (totalSeconds) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  // Customer Notes per order card
+  const [noteInputs, setNoteInputs] = useState({});
+  const [savedNotes, setSavedNotes] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lunar_customer_order_notes_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [noteSavedId, setNoteSavedId] = useState(null);
+
+  const handleNoteSubmit = async (e, groupId, groupObj = null) => {
+    e.preventDefault();
+    const text = (noteInputs[groupId] ?? savedNotes[groupId] ?? '').trim();
+    if (!text) return;
+    const nextNotes = { ...savedNotes, [groupId]: text };
+    setSavedNotes(nextNotes);
+    try {
+      localStorage.setItem('lunar_customer_order_notes_v1', JSON.stringify(nextNotes));
+    } catch {
+      // ignore storage errors
+    }
+    if (typeof updateOrderNote === 'function') {
+      const liveOrderId = groupObj?.items?.find((it) => it.rawOrderId)?.rawOrderId || '';
+      await updateOrderNote(liveOrderId, text, {
+        tableNumber: groupObj?.tableNumber || activeTable || '',
+        reservationId: groupObj?.bookingId || ''
+      });
+    }
+    setNoteSavedId(groupId);
+    setTimeout(() => setNoteSavedId((prev) => (prev === groupId ? null : prev)), 2500);
+  };
 
   // Requirement 3: Compact professional English warning card
   const [dishToDelete, setDishToDelete] = useState(null);
@@ -508,42 +750,71 @@ export const CustomerOrdersPage = () => {
 
   const activeTable = sessionStorage.getItem('lunar_active_table');
 
-  // Active session
+  // Active session strictly for current customer
   const userSession = sessions.find(s =>
     s.status === 'Active' && (
-      (currentUser?.name && s.guestName?.toLowerCase() === currentUser.name.toLowerCase()) ||
-      (activeTable && (s.tableNumber === activeTable || s.tableId === activeTable || String(s.tableNumber) === activeTable.replace(/^T0?/, '')))
+      (currentUser?.id && s.userId && s.userId === currentUser.id) ||
+      (currentUser?.email && s.guestEmail && s.guestEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
+      (currentUser?.name && s.guestName && s.guestName.toLowerCase() === currentUser.name.toLowerCase())
     )
-  ) || sessions.find(s => s.status === 'Active') || sessions[0];
+  ) || null;
 
-  // Filter store orders for current customer
-  const customerOrders = useMemo(() => {
-    return orders.filter(o => {
-      if (o.placedBy && currentUser?.name && o.placedBy.toLowerCase().includes(currentUser.name.toLowerCase())) {
-        return true;
-      }
-      if (userSession && o.sessionId === userSession.sessionId) {
-        return true;
-      }
-      if (activeTable && (o.tableNumber === activeTable || String(o.tableNumber) === activeTable.replace(/^T0?/, ''))) {
-        return true;
-      }
-      return o.placedBy?.toLowerCase().includes('customer') || o.placedBy?.toLowerCase().includes('waiter');
+  // Filter store bookings strictly for current customer
+  const customerBookings = useMemo(() => {
+    if (!currentUser) return [];
+    const currentEmail = String(currentUser.email || '').trim().toLowerCase();
+    const currentName = String(currentUser.name || '').trim().toLowerCase();
+    return (bookings || []).filter((b) => {
+      if (currentUser.id && b.userId && b.userId === currentUser.id) return true;
+      if (currentEmail && b.email && String(b.email).trim().toLowerCase() === currentEmail) return true;
+      if (!b.userId && !b.email && currentName && b.customerName && String(b.customerName).trim().toLowerCase() === currentName) return true;
+      return false;
     });
-  }, [orders, currentUser, userSession, activeTable]);
+  }, [bookings, currentUser]);
+
+  // Filter store orders strictly for current customer
+  const customerOrders = useMemo(() => {
+    if (!currentUser) return [];
+    const currentEmail = String(currentUser.email || '').trim().toLowerCase();
+    const currentName = String(currentUser.name || '').trim().toLowerCase();
+    const staffBookingIds = new Set(
+      (bookings || [])
+        .filter((b) => b.createdByPortal && String(b.createdByPortal).trim().toLowerCase() !== 'customer')
+        .flatMap((b) => [String(b.id || ''), String(b.bookingRef || '')])
+        .filter(Boolean)
+    );
+    const customerBookingIds = new Set(
+      customerBookings
+        .flatMap((b) => [String(b.id || ''), String(b.bookingRef || '')])
+        .filter(Boolean)
+    );
+    return orders.filter(o => {
+      if (o.reservationId && staffBookingIds.has(String(o.reservationId))) return false;
+      if (o.reservationId && customerBookingIds.has(String(o.reservationId))) return true;
+      if (o.bookingId && customerBookingIds.has(String(o.bookingId))) return true;
+      if (currentUser.id && o.userId && o.userId === currentUser.id) return true;
+      if (currentEmail && o.customerEmail && String(o.customerEmail).trim().toLowerCase() === currentEmail) return true;
+      if (currentName && o.customerName && String(o.customerName).trim().toLowerCase() === currentName) return true;
+      if (currentName && o.placedBy && String(o.placedBy).toLowerCase() === `customer (${currentName})`) return true;
+      if (userSession && o.sessionId && o.sessionId === userSession.sessionId) return true;
+      return false;
+    });
+  }, [orders, bookings, customerBookings, currentUser, userSession]);
 
   // Group all orders and bookings by Request/Session (Separate Card per Request)
   const requestGroups = useMemo(() => {
     // 1. Identify active table and active booking
     const cleanActiveTable = String(activeTable || 'T08').replace(/^Table\s*/i, '').trim();
 
-    // Find active booking in store or fallback to confirmed booking matching Image 2
-    const currentActiveBooking = bookings?.find(b =>
-      b.status !== 'Cancelled' && (
+    // Find active booking in store for this customer or fallback to current table session
+    const currentActiveBooking = customerBookings.find(b =>
+      b.status !== 'Cancelled' && b.status !== 'Completed' && (
         (b.tableNo && b.tableNo.replace(/^Table\s*/i, '').trim() === cleanActiveTable) ||
         (b.id === 'BK-22481')
       )
-    ) || bookings?.find(b => b.status === 'Confirmed' && b.tableNo) || {
+    ) || customerBookings.find(b => (b.status === 'Confirmed' || b.status === 'Seated') && (b.tableNo || b.table))
+      || customerBookings.find(b => !['cancelled', 'completed'].includes(String(b.status || '').toLowerCase()) && (b.tableNo || b.table))
+      || {
       id: "BK-22481",
       tableNo: cleanActiveTable,
       date: "Nov 24, 2026",
@@ -555,6 +826,51 @@ export const CustomerOrdersPage = () => {
 
     const currentBookingTable = String(currentActiveBooking.tableNo || cleanActiveTable).replace(/^Table\s*/i, '').trim();
 
+    const now = new Date();
+    const toLocalDateKey = (dateInput) => {
+      if (!dateInput) return '';
+      const d = new Date(dateInput);
+      if (Number.isNaN(d.getTime())) return '';
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+    const todayDateKey = toLocalDateKey(now);
+
+    const paidOrderIdSet = new Set(
+      (payments || [])
+        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.orderId)
+        .map((p) => String(p.orderId))
+    );
+    const isOrderPaid = (order) =>
+      String(order?.paymentStatus || '').toLowerCase() === 'paid' ||
+      (order?.id && paidOrderIdSet.has(String(order.id)));
+    const isClosedOrder = (order) => {
+      const st = String(order?.status || '').trim().toLowerCase();
+      if (st === 'cancelled' || st === 'rejected') return true;
+      return st === 'completed' && isOrderPaid(order);
+    };
+
+    const tableOrdersToday = customerOrders.filter((order) => {
+      const orderTable = String(order.tableNumber || '').replace(/^Table\s*/i, '').trim();
+      const orderDateKey = toLocalDateKey(order.createdAt);
+      const isPastDayOrder = Boolean(orderDateKey && todayDateKey && orderDateKey < todayDateKey);
+      return !isPastDayOrder && (orderTable === currentBookingTable || orderTable === cleanActiveTable);
+    });
+    const hasOpenTableOrder = tableOrdersToday.some((o) => !isClosedOrder(o));
+    const closedPaidDishKeys = new Set();
+    let latestClosedTs = 0;
+    tableOrdersToday.forEach((o) => {
+      if (!isClosedOrder(o)) return;
+      const ts = Date.parse(o.updatedAt || o.createdAt || '') || 0;
+      if (ts > latestClosedTs) latestClosedTs = ts;
+      (o.items || []).forEach((it) => {
+        const k = String(it?.name || '').toLowerCase().trim();
+        if (k) closedPaidDishKeys.add(k);
+      });
+    });
+
     // 2. Active Request items (for Today) - Grouped and deduplicated by dish name
     const activeDishesMap = new Map();
 
@@ -564,19 +880,38 @@ export const CustomerOrdersPage = () => {
       if (!p.tableNo || pTable === cleanActiveTable || pTable === currentBookingTable) {
         const dishKey = (p.name || '').toLowerCase().trim();
         if (!dishKey) return;
+        const pAddedTs = Date.parse(p.addedAt || p.createdAt || '') || 0;
+        if (!hasOpenTableOrder && closedPaidDishKeys.has(dishKey) && pAddedTs <= latestClosedTs) {
+          return;
+        }
         const qty = Number(p.qty) || 1;
         const price = Number(p.price) || 0;
 
         if (activeDishesMap.has(dishKey)) {
           const existing = activeDishesMap.get(dishKey);
           existing.qty = Math.max(existing.qty, qty);
+          existing.price = price || existing.price;
           existing.amount = Number((existing.price * existing.qty).toFixed(2));
+          existing.category = p.category || existing.category || '';
+          existing.customization = p.customization || existing.customization || '';
+          existing.notes = p.notes || existing.notes || '';
         } else {
+          const parsedAddedAt = p.addedAt ? new Date(p.addedAt) : null;
+          const fallbackRealTime = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+          const displayRealTime =
+            p.time && !String(p.time).toLowerCase().includes('just now')
+              ? p.time
+              : parsedAddedAt && !Number.isNaN(parsedAddedAt.getTime())
+              ? parsedAddedAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+              : fallbackRealTime;
           activeDishesMap.set(dishKey, {
             id: p.id || `pending-${idx}`,
-            dateTime: p.time || 'Nov 22, 2026 • Just now',
+            dateTime: displayRealTime,
             type: 'dining',
+            category: p.category || '',
             details: p.name,
+            customization: p.customization || '',
+            notes: p.notes || '',
             qty: qty,
             price: price,
             veg: resolveDishIsVeg(p.name, p.veg),
@@ -589,12 +924,42 @@ export const CustomerOrdersPage = () => {
       }
     });
 
-    // Also link any store live orders placed for this table without duplicating rows
+    const formatOrderDisplayDate = (order) => {
+      if (order.createdAt) {
+        const d = new Date(order.createdAt);
+        if (!Number.isNaN(d.getTime())) {
+          const datePart = d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+          const timePart = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+          return { datePart, timePart, dateTime: `${datePart} • ${timePart}`, ts: d.getTime() };
+        }
+      }
+      const fallbackDate = now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+      const fallbackRealTime = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      const timeStr = order.time && !String(order.time).toLowerCase().includes('just now') ? order.time : fallbackRealTime;
+      return {
+        datePart: fallbackDate,
+        timePart: timeStr,
+        dateTime: timeStr,
+        ts: 0
+      };
+    };
+
+    const usedOrderIdsForToday = new Set();
+
+    // Also link any store live orders placed for this table today without duplicating rows
     customerOrders.forEach(order => {
       const orderTable = String(order.tableNumber || '').replace(/^Table\s*/i, '').trim();
-      if (orderTable === currentBookingTable || orderTable === cleanActiveTable) {
+      const orderDateKey = toLocalDateKey(order.createdAt);
+      const isPastDayOrder = Boolean(orderDateKey && todayDateKey && orderDateKey < todayDateKey);
+      const matchesActiveBooking =
+        currentActiveBooking?.id &&
+        currentActiveBooking.id !== 'BK-22481' &&
+        (String(order.reservationId || '') === String(currentActiveBooking.id) ||
+          String(order.bookingId || '') === String(currentActiveBooking.id));
+      if (!isPastDayOrder && !isClosedOrder(order) && (matchesActiveBooking || orderTable === currentBookingTable || orderTable === cleanActiveTable)) {
+        usedOrderIdsForToday.add(order.id);
         const isCancelled = order.status === 'Cancelled' || order.status === 'Rejected';
-        const orderDateStr = order.time?.includes('2026') ? order.time : `Nov 22, 2026 • ${order.time || 'Just now'}`;
+        const { timePart: orderTimeStr } = formatOrderDisplayDate(order);
         (order.items || []).forEach((item, idx) => {
           const dishKey = (item.name || '').toLowerCase().trim();
           if (!dishKey) return;
@@ -603,25 +968,48 @@ export const CustomerOrdersPage = () => {
 
           if (activeDishesMap.has(dishKey)) {
             const existing = activeDishesMap.get(dishKey);
-            if (!existing.rawOrderId) {
+            const existingTime = existing.originalOrder?.createdAt ? new Date(existing.originalOrder.createdAt).getTime() : 0;
+            const incomingTime = order.createdAt ? new Date(order.createdAt).getTime() : 0;
+            if (!existing.rawOrderId || incomingTime >= existingTime) {
               existing.rawOrderId = order.id;
               existing.originalOrder = order;
+              existing.status = order.status || existing.status || 'Placed';
+              existing.itemStatus = item.status || existing.itemStatus || 'Active';
+              existing.cancelReason = item.cancelReason || existing.cancelReason || '';
+              if (String(existing.itemStatus || '').toLowerCase() === 'cancelled') {
+                existing.amount = 0;
+              }
             }
             if (typeof existing.veg !== 'boolean') {
               existing.veg = resolveDishIsVeg(item.name, item.veg);
             }
+            existing.category = existing.category || item.category || '';
+            existing.customization = existing.customization || item.customization || '';
+            if (!existing.notes && item.notes && !String(item.notes).startsWith('Customer QR Order for Table ')) {
+              existing.notes = item.notes;
+            }
           } else {
+            const isItemCancelled = String(item.status || '').toLowerCase() === 'cancelled';
             activeDishesMap.set(dishKey, {
               id: `${order.id}-${idx}`,
               rawOrderId: order.id,
-              dateTime: orderDateStr,
-              type: isCancelled ? 'cancelled' : 'dining',
+              dateTime: orderTimeStr,
+              type: isCancelled || isItemCancelled ? 'cancelled' : 'dining',
+              category: item.category || '',
               details: item.name,
+              customization: item.customization || '',
+              notes:
+                item.notes && !String(item.notes).startsWith('Customer QR Order for Table ')
+                  ? item.notes
+                  : '',
               qty: qty,
               price: price,
               veg: resolveDishIsVeg(item.name, item.veg),
-              amount: Number((price * qty).toFixed(2)),
+              amount: isItemCancelled ? 0 : Number((price * qty).toFixed(2)),
               period: 'today',
+              status: order.status || 'Placed',
+              itemStatus: item.status || 'Active',
+              cancelReason: item.cancelReason || '',
               originalOrder: order,
               isNew: true
             });
@@ -639,6 +1027,7 @@ export const CustomerOrdersPage = () => {
         if (Array.isArray(selectedNames)) {
           selectedNames.forEach(rawName => {
             const dishKey = String(rawName).toLowerCase().trim();
+            if (!hasOpenTableOrder && closedPaidDishKeys.has(dishKey)) return;
             if (dishKey && !activeDishesMap.has(dishKey)) {
               const menuDish = MENU_PRICE_LOOKUP[dishKey] || {
                 name: dishKey.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
@@ -646,7 +1035,7 @@ export const CustomerOrdersPage = () => {
               };
               activeDishesMap.set(dishKey, {
                 id: `ordered-${dishKey}`,
-                dateTime: 'Nov 22, 2026 • Just now',
+                dateTime: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
                 type: 'dining',
                 details: menuDish.name,
                 qty: 1,
@@ -681,197 +1070,183 @@ export const CustomerOrdersPage = () => {
       bookingDetails: currentActiveBooking
     };
 
-    // 3. Previous Request Groups (Past bookings & orders)
-    // Group 1: Table T02 Session (Nov 18 - Nov 21)
-    const prevT02Items = [
-      {
-        id: "REF-4",
-        dateTime: "Nov 21, 2026 • 07:45 PM",
-        type: "dining",
-        details: "Classic Caesar Salad",
-        qty: 1,
-        amount: 18.00,
-        period: "previous"
-      },
-      {
-        id: "REF-5",
-        dateTime: "Nov 20, 2026 • 08:20 PM",
-        type: "dining",
-        details: "Grilled Herb Chicken (Round 3)",
-        qty: 1,
-        amount: 46.00,
-        period: "previous"
-      },
-      {
-        id: "REF-7",
-        dateTime: "Nov 18, 2026 • 08:10 PM",
-        type: "dining",
-        details: "Margherita Pizza",
-        qty: 1,
-        amount: 36.00,
-        period: "previous"
-      }
-    ].filter(i => !deletedItemIds.has(i.id));
-
-    const prevT02Group = {
-      id: "prev-T02-BK09876",
-      tableNumber: "T02",
-      bookingId: "BK-09876",
-      title: "Orders & Dining Ledger",
-      area: "Garden Courtyard",
-      guests: "4 People",
-      date: "Nov 21, 2026",
-      time: "07:45 PM",
-      status: "Completed",
-      period: "previous",
-      items: prevT02Items
+    // 3. Previous Request Groups (Real past bookings & orders for the logged-in customer)
+    const usedOrderIdsForPrevious = new Set();
+    const mapOrderToItems = (order) => {
+      const isCancelled = order.status === 'Cancelled' || order.status === 'Rejected';
+      const { dateTime } = formatOrderDisplayDate(order);
+      return (order.items || []).map((item, idx) => {
+        const qty = Number(item.qty) || 1;
+        const price = Number(item.price) || 0;
+        const isItemCancelled = String(item.status || '').toLowerCase() === 'cancelled';
+        return {
+          id: `${order.id}-${idx}`,
+          rawOrderId: order.id,
+          dateTime,
+          type: isCancelled || isItemCancelled ? 'cancelled' : 'dining',
+          category: item.category || '',
+          details: item.name,
+          customization: item.customization || '',
+          notes:
+            item.notes && !String(item.notes).startsWith('Customer QR Order for Table ')
+              ? item.notes
+              : '',
+          qty,
+          price,
+          veg: resolveDishIsVeg(item.name, item.veg),
+          amount: isItemCancelled ? 0 : Number((price * qty).toFixed(2)),
+          status: order.status || 'Completed',
+          itemStatus: item.status || 'Active',
+          cancelReason: item.cancelReason || '',
+          originalOrder: order,
+          period: 'previous'
+        };
+      });
     };
 
-    // Group 2: Table T01 Session (Nov 22 Morning visit)
-    const prevT01Items = [
-      {
-        id: "REF-1",
-        dateTime: "Nov 22, 2026 • 09:30 AM",
-        type: "dining",
-        details: "Grilled Herb Chicken (Round 1)",
-        qty: 1,
-        amount: 46.00,
-        period: "previous"
-      },
-      {
-        id: "REF-3",
-        dateTime: "Nov 22, 2026 • 12:30 PM",
-        type: "dining",
-        details: "Dry-Aged Mocha Ribeye (Round 2)",
-        qty: 2,
-        amount: 96.00,
-        period: "previous"
-      }
-    ].filter(i => !deletedItemIds.has(i.id));
-
-    const prevT01Group = {
-      id: "prev-T01-BK95586",
-      tableNumber: "T01",
-      bookingId: "BK-95586",
-      title: "Orders & Dining Ledger",
-      area: "Main Dining",
-      guests: "2 People",
-      date: "Nov 22, 2026",
-      time: "09:30 AM",
-      status: "Completed",
-      period: "previous",
-      items: prevT01Items
-    };
-
-    // Group 3: Table T03 Session (Nov 12 - Nov 15)
-    const prevT03Items = [
-      {
-        id: "REF-8",
-        dateTime: "Nov 15, 2026 • 07:30 PM",
-        type: "dining",
-        details: "Pasta Alfredo",
-        qty: 1,
-        amount: 42.00,
-        period: "previous"
-      },
-      {
-        id: "REF-10",
-        dateTime: "Nov 12, 2026 • 08:45 PM",
-        type: "dining",
-        details: "Chocolate Lava Cake",
-        qty: 1,
-        amount: 52.00,
-        period: "previous"
-      }
-    ].filter(i => !deletedItemIds.has(i.id));
-
-    const prevT03Group = {
-      id: "prev-T03-BK17027",
-      tableNumber: "T03",
-      bookingId: "BK-17027",
-      title: "Orders & Dining Ledger",
-      area: "Main Dining",
-      guests: "2 People",
-      date: "Nov 15, 2026",
-      time: "07:30 PM",
-      status: "Completed",
-      period: "previous",
-      items: prevT03Items
-    };
-
-    // Group 4: Table T06 Cancelled Reservation (Nov 10)
-    const prevT06Items = [
-      {
-        id: "REF-11",
-        dateTime: "Nov 10, 2026 • 08:00 PM",
-        type: "cancelled",
-        details: "Table T06 • 6 People (Outdoor Terrace - Cancelled)",
-        qty: "-",
-        amount: 0.00,
-        period: "previous"
-      }
-    ].filter(i => !deletedItemIds.has(i.id));
-
-    const prevT06Group = {
-      id: "prev-T06-BK10234",
-      tableNumber: "T06",
-      bookingId: "BK-10234",
-      title: "Table Reservation Request",
-      area: "Outdoor Terrace",
-      guests: "6 People",
-      date: "Nov 10, 2026",
-      time: "08:00 PM",
-      status: "Cancelled",
-      period: "previous",
-      items: prevT06Items
-    };
-
-    // Include any dynamic user bookings created in BookTablePage
-    const dynamicPreviousGroups = (bookings || [])
-      .filter(b => b.id !== currentActiveBooking.id && !['BK-09876', 'BK-95586', 'BK-17027', 'BK-10234', 'BK-22481'].includes(b.id))
+    const previousBookingGroups = customerBookings
+      .filter(b => b.id !== currentActiveBooking.id)
       .map(b => {
-        const bTable = String(b.tableNo || b.table || 'T05').replace(/^Table\s*/i, '').trim();
-        const matchingOrders = (orders || []).filter(o =>
-          (o.tableNumber && String(o.tableNumber).replace(/^Table\s*/i, '').trim() === bTable) ||
-          (o.sessionId && o.sessionId === b.sessionId)
-        );
+        const bTable = String(b.tableNo || b.table || 'T01').replace(/^Table\s*/i, '').trim();
+        const bDateKey = toLocalDateKey(b.date || b.createdAt);
+        const matchingOrders = customerOrders.filter(o => {
+          if (usedOrderIdsForToday.has(o.id) || usedOrderIdsForPrevious.has(o.id)) return false;
+          if ((o.reservationId && o.reservationId === b.id) || (o.bookingId && o.bookingId === b.id)) return true;
+          if (b.sessionId && o.sessionId && o.sessionId === b.sessionId) return true;
+          const oTable = String(o.tableNumber || '').replace(/^Table\s*/i, '').trim();
+          const oDateKey = toLocalDateKey(o.createdAt);
+          return oTable === bTable && (!bDateKey || !oDateKey || oDateKey === bDateKey);
+        });
 
         const bItems = [];
         matchingOrders.forEach(o => {
-          (o.items || []).forEach((it, idx) => {
-            bItems.push({
-              id: `${o.id}-${idx}`,
-              dateTime: o.time || `${b.date} • ${b.time}`,
-              type: o.status === 'Cancelled' ? 'cancelled' : 'dining',
-              details: it.name,
-              qty: it.qty || 1,
-              amount: Number(((it.price || 0) * (it.qty || 1)).toFixed(2)),
-              period: 'previous'
-            });
-          });
+          usedOrderIdsForPrevious.add(o.id);
+          bItems.push(...mapOrderToItems(o));
         });
+
+        const isBookingCancelled = String(b.status || '').toLowerCase() === 'cancelled';
+        if (isBookingCancelled && bItems.length === 0) {
+          bItems.push({
+            id: `booking-cancelled-${b.id}`,
+            dateTime: `${b.date || 'Recent'} • ${b.time || '07:30 PM'}`,
+            type: 'cancelled',
+            details: `Table ${bTable} • ${b.guests || '2 People'} (Cancelled)`,
+            qty: '-',
+            amount: 0,
+            status: 'Cancelled',
+            period: 'previous'
+          });
+        }
+
+        const sortTs = b.createdAt ? new Date(b.createdAt).getTime() || 0 : (b.date ? new Date(b.date).getTime() || 0 : 0);
 
         return {
           id: `prev-${b.id}`,
           tableNumber: bTable,
           bookingId: b.id,
-          title: "Orders & Dining Ledger",
+          title: isBookingCancelled ? "Table Reservation Request" : "Orders & Dining Ledger",
           area: b.diningArea || b.diningPreference || "Main Dining",
           guests: b.guests || "2 People",
           date: b.date || "Recent Visit",
           time: b.time || "07:30 PM",
-          status: b.status === 'Cancelled' ? 'Cancelled' : 'Completed',
+          status: isBookingCancelled ? 'Cancelled' : (b.status || 'Completed'),
           period: "previous",
           items: bItems.filter(i => !deletedItemIds.has(i.id)),
-          bookingDetails: b
+          bookingDetails: b,
+          sortTs
         };
       });
 
+    // Group any remaining real customer orders (e.g. direct QR/dine-in orders without a booking)
+    const remainingOrders = customerOrders.filter(
+      o => !usedOrderIdsForToday.has(o.id) && !usedOrderIdsForPrevious.has(o.id)
+    );
+    const remainingOrderGroupsMap = new Map();
+    remainingOrders.forEach(order => {
+      const oTable = String(order.tableNumber || 'T01').replace(/^Table\s*/i, '').trim();
+      const { datePart, timePart, ts } = formatOrderDisplayDate(order);
+      const oDateKey = toLocalDateKey(order.createdAt) || datePart;
+      const groupKey = order.sessionId || `${oTable}_${oDateKey}`;
+      if (!remainingOrderGroupsMap.has(groupKey)) {
+        remainingOrderGroupsMap.set(groupKey, {
+          id: `prev-orders-${groupKey}`,
+          tableNumber: oTable,
+          bookingId: order.bookingId || null,
+          title: "Orders & Dining Ledger",
+          area: "Main Dining",
+          guests: "1 Guest",
+          date: datePart,
+          time: timePart,
+          status: order.status === 'Cancelled' || order.status === 'Rejected' ? 'Cancelled' : 'Completed',
+          period: "previous",
+          items: [],
+          sortTs: ts
+        });
+      }
+      const grp = remainingOrderGroupsMap.get(groupKey);
+      grp.items.push(...mapOrderToItems(order));
+      if (ts > grp.sortTs) grp.sortTs = ts;
+      if (order.status && order.status !== 'Cancelled' && order.status !== 'Rejected') {
+        grp.status = order.status;
+      }
+    });
+
+    const previousGroups = [
+      ...previousBookingGroups,
+      ...Array.from(remainingOrderGroupsMap.values()).map(g => ({
+        ...g,
+        items: g.items.filter(i => !deletedItemIds.has(i.id))
+      }))
+    ].sort((a, b) => (b.sortTs || 0) - (a.sortTs || 0));
+
     return {
-      today: [activeGroup],
-      previous: [prevT02Group, prevT01Group, prevT03Group, ...dynamicPreviousGroups, prevT06Group]
+      today: activeGroup.items.length > 0 ? [activeGroup] : [],
+      previous: previousGroups
     };
-  }, [activeTable, bookings, currentUser, pendingDishes, customerOrders, orders, deletedItemIds]);
+  }, [activeTable, customerBookings, currentUser, pendingDishes, customerOrders, payments, deletedItemIds]);
+
+  const syncedPaidOrderIdsRef = useRef(new Set());
+  useEffect(() => {
+    const isCompletedStage = orderStage === 'completed';
+    const isPaidStage = orderStage === 'paid' && Boolean(paymentReceipt);
+    if (!isCompletedStage && !isPaidStage) return;
+    const todayGroup = requestGroups.today?.[0];
+    if (!todayGroup) return;
+    const gTable = normalizeTableCode(todayGroup.tableNumber);
+    const matchingOrders = (customerOrders || []).filter((o) => {
+      const st = String(o.status || '').toLowerCase();
+      if (st === 'cancelled' || st === 'rejected') return false;
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      const matchesBooking = Boolean(
+        todayGroup.bookingId &&
+        todayGroup.bookingId !== 'BK-22481' &&
+        (o.reservationId === todayGroup.bookingId || o.bookingId === todayGroup.bookingId)
+      );
+      return matchesBooking || (gTable && oTable === gTable);
+    });
+    matchingOrders.forEach((ord) => {
+      const stageKey = `${ord.id}:${orderStage}`;
+      if (syncedPaidOrderIdsRef.current.has(stageKey)) return;
+      const needsComplete = String(ord.status || '').toLowerCase() !== 'completed';
+      const needsPay = isPaidStage && String(ord.paymentStatus || '').toLowerCase() !== 'paid';
+      if (!needsComplete && !needsPay) return;
+      syncedPaidOrderIdsRef.current.add(stageKey);
+      if (needsPay && submitOrderPayment) {
+        submitOrderPayment({
+          orderId: ord.id,
+          bookingId: todayGroup.bookingId && todayGroup.bookingId !== 'BK-22481' ? todayGroup.bookingId : '',
+          tableNumber: gTable || 'T01',
+          amount: Number(paymentReceipt.amountPaid || ord.totalAmount || 0),
+          method: paymentReceipt.paymentMethod || 'Card',
+          transactionId: `${paymentReceipt.transactionId || 'PAY'}-${ord.id}`,
+          customerName: currentUser?.name || 'Customer',
+          actorRole: 'Customer'
+        });
+      } else if (needsComplete && updateOrderStatus) {
+        updateOrderStatus(ord.id, 'Completed', 'Customer');
+      }
+    });
+  }, [orderStage, paymentReceipt, requestGroups.today, customerOrders, currentUser, submitOrderPayment, updateOrderStatus]);
 
   // Current period groups: either 'today' or 'previous'
   const currentPeriodGroups = useMemo(() => {
@@ -1020,27 +1395,102 @@ export const CustomerOrdersPage = () => {
           price: unitPrice,
           qty,
           veg: resolveDishIsVeg(it.details, it.veg),
-          notes: `Customer QR Order for Table ${cleanTable}`
+          category: it.category || '',
+          customization: it.customization || '',
+          notes: it.customization ? it.customization : `Customer QR Order for Table ${cleanTable}`
         };
       });
 
-      const existingOrderId = sessionStorage.getItem(QR_ORDER_ID_KEY);
-      const existingOrder = existingOrderId ? orders?.find((o) => o.id === existingOrderId) : null;
+      const scopedOrderIdKey = `${QR_ORDER_ID_KEY}_${scope.bookingId || cleanTable || 'default'}`;
+      const existingOrderId = sessionStorage.getItem(scopedOrderIdKey);
+      const isMatchingActiveOrder = (o) => {
+        if (!o) return false;
+        const st = String(o.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'rejected' || st === 'completed') return false;
+        const oTable = normalizeTableCode(o.tableNumber || o.table);
+        const matchesBooking = Boolean(
+          group?.bookingId &&
+          group.bookingId !== 'BK-22481' &&
+          (o.reservationId === group.bookingId || o.bookingId === group.bookingId)
+        );
+        const matchesTable = Boolean(cleanTable && oTable === cleanTable);
+        return matchesBooking || matchesTable;
+      };
+      const existingOrder =
+        (existingOrderId ? orders?.find((o) => o.id === existingOrderId && isMatchingActiveOrder(o)) : null) ||
+        orders?.find(isMatchingActiveOrder) ||
+        null;
 
       if (existingOrder && updateOrderItems) {
-        updateOrderItems(existingOrder.id, orderItems);
-      } else if (sessionId) {
+        const mergedByName = new Map();
+        (existingOrder.items || []).forEach((it, idx) => {
+          const key = String(it.name || '').trim().toLowerCase();
+          if (!key) return;
+          mergedByName.set(key, {
+            id: it.id || `existing-${idx}`,
+            name: it.name,
+            price: Number(it.price) || 0,
+            qty: Number(it.qty) || 1,
+            veg: resolveDishIsVeg(it.name, it.veg),
+            category: it.category || '',
+            customization: it.customization || it.customizations || '',
+            notes: it.notes || ''
+          });
+        });
+        orderItems.forEach((it) => {
+          const key = String(it.name || '').trim().toLowerCase();
+          if (!key) return;
+          if (mergedByName.has(key)) {
+            const prev = mergedByName.get(key);
+            mergedByName.set(key, {
+              ...prev,
+              price: it.price || prev.price,
+              qty: Math.max(prev.qty, it.qty),
+              category: it.category || prev.category,
+              customization: it.customization || prev.customization,
+              notes: it.notes || prev.notes
+            });
+          } else {
+            mergedByName.set(key, it);
+          }
+        });
+        updateOrderItems(existingOrder.id, Array.from(mergedByName.values()));
+        try {
+          sessionStorage.setItem(scopedOrderIdKey, existingOrder.id);
+        } catch (e) {}
+      } else {
         const newOrderId = placeOrder({
-          sessionId,
+          sessionId: sessionId || `SES-${cleanTable}-${Date.now()}`,
+          userId: currentUser?.id || null,
+          customerEmail: currentUser?.email || '',
+          customerName: currentUser?.name || group?.bookingDetails?.customerName || 'Customer',
           tableNumber: cleanTable,
+          reservationId: group?.bookingId && group.bookingId !== 'BK-22481' ? group.bookingId : '',
           items: orderItems,
           placedBy: currentUser?.name ? `Customer (${currentUser.name})` : 'Customer',
           waiter: activeSession?.waiter || 'Julian Vance'
         });
         try {
-          if (newOrderId) sessionStorage.setItem(QR_ORDER_ID_KEY, newOrderId);
+          if (newOrderId) sessionStorage.setItem(scopedOrderIdKey, newOrderId);
         } catch (e) {}
       }
+    }
+
+    try {
+      if (cleanTable) {
+        localStorage.removeItem(`lunar_ordered_dishes_${cleanTable}`);
+      }
+      const rawPending = JSON.parse(localStorage.getItem('lunar_pending_dishes') || '[]');
+      const remainingPending = Array.isArray(rawPending)
+        ? rawPending.filter((p) => {
+            const pTable = normalizeTableCode(p?.tableNo);
+            return pTable && cleanTable ? pTable !== cleanTable : false;
+          })
+        : [];
+      localStorage.setItem('lunar_pending_dishes', JSON.stringify(remainingPending));
+      setPendingDishes(remainingPending);
+    } catch {
+      // ignore storage errors
     }
 
     setOrderStage('placed');
@@ -1049,15 +1499,113 @@ export const CustomerOrdersPage = () => {
 
   const handleOrdersComplete = (group) => {
     const scope = getGroupScope(group);
+    const cleanTable = normalizeTableCode(group?.tableNumber) || normalizeTableCode(activeTable);
+    if (cleanTable) {
+      writeTableStatusOverride(cleanTable, 'Cleaning');
+    }
+    if (updateOrderStatus) {
+      const scopedOrderIdKey = `${QR_ORDER_ID_KEY}_${scope.bookingId || cleanTable || 'default'}`;
+      const scopedOrderId = sessionStorage.getItem(scopedOrderIdKey);
+      const matchingOrders = (customerOrders || []).filter((o) => {
+        const st = String(o.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'rejected' || st === 'completed') return false;
+        const oTable = normalizeTableCode(o.tableNumber || o.table);
+        const matchesBooking = Boolean(
+          group?.bookingId &&
+          group.bookingId !== 'BK-22481' &&
+          (o.reservationId === group.bookingId || o.bookingId === group.bookingId)
+        );
+        const matchesTable = Boolean(cleanTable && oTable === cleanTable);
+        return matchesBooking || matchesTable || (scopedOrderId && o.id === scopedOrderId);
+      });
+      if (matchingOrders.length > 0) {
+        matchingOrders.forEach((ord) => {
+          updateOrderStatus(ord.id, 'Completed', 'Customer');
+        });
+      } else if (scopedOrderId) {
+        updateOrderStatus(scopedOrderId, 'Completed', 'Customer');
+      }
+    }
     setOrderStage('completed');
     writeOrderStage(scope, 'completed');
   };
 
   const handleOrdersProceedToPayment = (group, groupItems, groupTotal) => {
+    const rawAdvance =
+      group?.bookingDetails?.paidAmount ??
+      group?.bookingDetails?.bookingDepositAmount ??
+      userSession?.advancePayment ??
+      0;
+    const parsedAdvance =
+      Number(rawAdvance) ||
+      parseFloat(String(group?.bookingDetails?.amountPaid || '').replace(/[^0-9.]/g, '')) ||
+      0;
+
     setPaymentModalGroup({
       group,
       items: groupItems,
-      total: groupTotal
+      total: groupTotal,
+      advancePaid: parsedAdvance
+    });
+  };
+
+  const handleOpenInvoiceModal = (group, groupItems, groupTotal) => {
+    const orderIds = Array.from(
+      new Set(
+        (groupItems || [])
+          .map((it) => it.rawOrderId || it.originalOrder?.id)
+          .filter(Boolean)
+      )
+    );
+    const primaryOrder =
+      (groupItems || []).find((it) => it.originalOrder)?.originalOrder ||
+      (orderIds[0] ? (customerOrders || []).find((o) => String(o.id) === String(orderIds[0])) : null);
+    const matchedPayment =
+      (payments || []).find((p) => orderIds.includes(String(p.orderId))) ||
+      (payments || []).find(
+        (p) =>
+          group?.bookingId &&
+          String(p.bookingId) === String(group.bookingId)
+      ) ||
+      null;
+
+    const { seats, deduction } = getTableAdvanceDeduction(group?.tableNumber || 'T01', tables);
+    const subtotal = Number(groupTotal || 0);
+    const isCompletedOrPaid =
+      String(group?.status || '').toLowerCase() === 'completed' ||
+      String(primaryOrder?.status || '').toLowerCase() === 'completed' ||
+      String(matchedPayment?.status || '').toLowerCase() === 'paid' ||
+      String(primaryOrder?.paymentStatus || '').toLowerCase() === 'paid';
+    const advanceDeducted = isCompletedOrPaid ? Math.min(subtotal, deduction) : 0;
+    const netAmount = Math.max(0, Number((subtotal - advanceDeducted).toFixed(2)));
+    const paymentMethod =
+      matchedPayment?.method ||
+      primaryOrder?.paymentMethod ||
+      group?.bookingDetails?.paymentMethod ||
+      'Paid';
+    const paymentStatus =
+      matchedPayment?.status ||
+      primaryOrder?.paymentStatus ||
+      (isCompletedOrPaid ? 'Paid' : 'Pending');
+
+    setInvoiceModalData({
+      invoiceNo: matchedPayment?.id || `INV-${String(primaryOrder?.id || group?.bookingId || 'LUNAR').replace(/[^A-Za-z0-9-]/g, '')}`,
+      transactionId: matchedPayment?.transactionId || '',
+      orderId: orderIds.join(', ') || primaryOrder?.id || 'N/A',
+      bookingId: group?.bookingId || 'N/A',
+      tableNumber: group?.tableNumber || 'T01',
+      tableSeats: seats,
+      date: group?.date || 'Today',
+      time: group?.time || '',
+      area: group?.area || 'Main Dining',
+      customerName: currentUser?.name || group?.bookingDetails?.customerName || 'Guest',
+      customerEmail: currentUser?.email || '',
+      items: groupItems || [],
+      subtotal,
+      advanceDeducted,
+      netAmount,
+      paymentMethod,
+      paymentStatus
     });
   };
 
@@ -1065,15 +1613,85 @@ export const CustomerOrdersPage = () => {
     if (userSession?.sessionId && settleSessionPayment) {
       settleSessionPayment(userSession.sessionId, receipt.paymentMethod, 0);
     }
+    const targetBookingId = paymentModalGroup?.group?.bookingId || receipt?.bookingId;
+    if (targetBookingId && updateBooking) {
+      updateBooking(targetBookingId, { status: 'Completed', paymentStatus: 'Paid', notes: 'Dining order payment completed' }, 'Customer');
+    }
     const scope = getGroupScope(paymentModalGroup?.group);
+    const cleanPayTable = normalizeTableCode(paymentModalGroup?.group?.tableNumber || receipt?.tableNumber || activeTable);
+    const scopedOrderIdKey = `${QR_ORDER_ID_KEY}_${scope.bookingId || cleanPayTable || 'default'}`;
+    const matchingOrdersForPay = (customerOrders || []).filter((o) => {
+      const st = String(o.status || '').toLowerCase();
+      if (st === 'cancelled' || st === 'rejected') return false;
+      const pSt = String(o.paymentStatus || '').toLowerCase();
+      if (pSt === 'paid') return false;
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      const matchesBooking = Boolean(
+        targetBookingId &&
+        targetBookingId !== 'BK-22481' &&
+        (o.reservationId === targetBookingId || o.bookingId === targetBookingId)
+      );
+      return matchesBooking || (cleanPayTable && oTable === cleanPayTable);
+    });
+    const scopedStoredOrderId = sessionStorage.getItem(scopedOrderIdKey);
+    const resolvedOrderId =
+      scopedStoredOrderId ||
+      matchingOrdersForPay[0]?.id ||
+      sessionStorage.getItem(QR_ORDER_ID_KEY) ||
+      receipt?.orderId ||
+      '';
+    if (submitOrderPayment) {
+      if (matchingOrdersForPay.length > 0) {
+        matchingOrdersForPay.forEach((ord) => {
+          submitOrderPayment({
+            orderId: ord.id,
+            bookingId: targetBookingId || '',
+            tableNumber: paymentModalGroup?.group?.tableNumber || receipt?.tableNumber || activeTable || 'T01',
+            amount: matchingOrdersForPay.length === 1 ? receipt.amountPaid : Number(ord.totalAmount || receipt.amountPaid || 0),
+            method: receipt.paymentMethod,
+            transactionId: matchingOrdersForPay.length === 1 ? receipt.transactionId : `${receipt.transactionId}-${ord.id}`,
+            customerName: currentUser?.name || 'Customer',
+            actorRole: 'Customer'
+          });
+        });
+      } else if (resolvedOrderId) {
+        submitOrderPayment({
+          orderId: resolvedOrderId,
+          bookingId: targetBookingId || '',
+          tableNumber: paymentModalGroup?.group?.tableNumber || receipt?.tableNumber || activeTable || 'T01',
+          amount: receipt.amountPaid,
+          method: receipt.paymentMethod,
+          transactionId: receipt.transactionId,
+          customerName: currentUser?.name || 'Customer',
+          actorRole: 'Customer'
+        });
+      }
+    }
+    if (updateOrderStatus) {
+      if (matchingOrdersForPay.length > 0) {
+        matchingOrdersForPay.forEach((ord) => {
+          if (String(ord.status || '').toLowerCase() !== 'completed') {
+            updateOrderStatus(ord.id, 'Completed', 'Customer');
+          }
+        });
+      } else if (resolvedOrderId) {
+        const targetOrd = (customerOrders || []).find((o) => o.id === resolvedOrderId);
+        if (targetOrd && String(targetOrd.status || '').toLowerCase() !== 'completed') {
+          updateOrderStatus(resolvedOrderId, 'Completed', 'Customer');
+        }
+      }
+    }
+    // Deactivate QR session & clear all selected/pending dishes once order is completed and paid
+    markQrBookingDeactivated({ bookingId: targetBookingId, tableNo: cleanPayTable });
+    clearAllOrderFlowStorage();
+    setPendingDishes([]);
     setPaymentReceipt(receipt);
-    setOrderStage('paid');
-    writePaymentReceipt(scope, receipt);
-    writeOrderStage(scope, 'paid');
+    setOrderStage('selecting');
+    setPeriodFilter('previous');
   };
 
   // Render Badge helper
-  const renderOrderTypeBadge = (type) => {
+  const renderOrderTypeBadge = (type, category = '') => {
     if (type === 'pending') {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A] animate-pulse">
@@ -1086,7 +1704,7 @@ export const CustomerOrdersPage = () => {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FEECEC] text-[#D84E5F] border border-[#FCD6D6]/60">
           <Utensils className="w-3.5 h-3.5 text-[#D84E5F]" />
-          <span>Dining Order</span>
+          <span>{category || 'Dining Order'}</span>
         </span>
       );
     }
@@ -1113,7 +1731,7 @@ export const CustomerOrdersPage = () => {
 
   return (
     <div className="bg-[#FAF7F2] min-h-screen pb-20 font-hanken">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-8 space-y-5 sm:space-y-7">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-8 space-y-5 sm:space-y-7">
 
         {/* Navigation tabs for Customer Portal */}
         <CustomerNavTabs
@@ -1135,7 +1753,7 @@ export const CustomerOrdersPage = () => {
             <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-[#671628] block mb-1">
               YOUR ACCOUNT
             </span>
-            <h1 className="font-serif text-2xl sm:text-4xl font-bold text-[#5B1121] tracking-tight leading-tight">
+            <h1 className="font-hanken text-2xl sm:text-4xl font-bold text-[#5B1121] tracking-tight leading-tight">
               My Orders & Table Dining
             </h1>
             <p className="text-[#6E6466] text-xs sm:text-[15px] mt-1 font-sans">
@@ -1241,7 +1859,7 @@ export const CustomerOrdersPage = () => {
           {visibleGroups.length === 0 ? (
             <div className="bg-white rounded-3xl p-12 text-center border border-[#EFE7E4] shadow-xs space-y-3">
               <Utensils className="w-10 h-10 text-[#D84E5F] mx-auto opacity-50" />
-              <h3 className="font-serif text-lg font-bold text-[#2D2224]">No Orders Found</h3>
+              <h3 className="font-hanken text-lg font-bold text-[#2D2224]">No Orders Found</h3>
               <p className="text-xs text-[#796B6E]">
                 There are no orders or reservations found in this section.
               </p>
@@ -1249,7 +1867,40 @@ export const CustomerOrdersPage = () => {
           ) : (
             visibleGroups.map((group) => {
               const isCardOpen = !collapsedCardIds.has(group.id);
-              const groupItems = filterGroupItems(group.items);
+              const rawGroupItems = filterGroupItems(group.items);
+              const activeCardStatus = cardStatusFilter[group.id] || 'All Orders';
+              const STATUS_FILTER_OPTIONS = [
+                'All Orders',
+                'Pending',
+                'Accepted',
+                'Preparing',
+                'Ready',
+                'On Hold',
+                'Cancelled',
+                'Completed'
+              ];
+              const getItemStatusLabel = (it) => {
+                const st = resolveOrderStatusInfo(it).label.toLowerCase();
+                if (st === 'served') return 'Completed';
+                if (st === 'in progress') return 'Preparing';
+                return resolveOrderStatusInfo(it).label;
+              };
+              const cardStatusCounts = STATUS_FILTER_OPTIONS.reduce((acc, label) => {
+                if (label === 'All Orders') {
+                  acc[label] = rawGroupItems.length;
+                } else {
+                  acc[label] = rawGroupItems.filter(
+                    (it) => getItemStatusLabel(it).toLowerCase() === label.toLowerCase()
+                  ).length;
+                }
+                return acc;
+              }, {});
+              const groupItems =
+                activeCardStatus === 'All Orders'
+                  ? rawGroupItems
+                  : rawGroupItems.filter(
+                      (it) => getItemStatusLabel(it).toLowerCase() === activeCardStatus.toLowerCase()
+                    );
               const groupTotal = groupItems.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
 
               return (
@@ -1262,14 +1913,14 @@ export const CustomerOrdersPage = () => {
                     <div className="flex flex-col gap-2 sm:gap-1.5">
                       <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
                         <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${group.status === 'Cancelled' ? 'bg-[#DC2626]' : 'bg-[#671628]'}`} />
-                        <h3 className="font-serif font-bold text-base sm:text-lg text-[#2D2224]">
+                        <h3 className="font-hanken font-bold text-base sm:text-lg text-[#2D2224]">
                           {group.title}
                         </h3>
                         <span className="text-[11px] sm:text-xs bg-[#FAF0EB] text-[#671628] font-bold px-2.5 py-0.5 rounded-full border border-[#671628]/15">
                           Table {group.tableNumber}
                         </span>
                         <span className="text-[11px] sm:text-xs bg-[#F5EFEB] text-[#553E42] font-semibold px-2 py-0.5 rounded-md">
-                          Booking #{group.bookingId}
+                          Booking {group.bookingId}
                         </span>
                         {group.status === 'Active Request' ? (
                           <span className="text-[11px] sm:text-xs bg-[#ECFDF5] text-[#065F46] font-bold px-2.5 py-0.5 rounded-full border border-[#A7F3D0] flex items-center gap-1.5">
@@ -1317,82 +1968,216 @@ export const CustomerOrdersPage = () => {
                     </div>
 
                     {/* RHS Action Buttons */}
-                    <div className="flex items-center gap-2 w-full sm:w-auto sm:self-auto flex-wrap">
-                      {group.period === 'today' ? (
-                        <div className={`w-full sm:w-auto inline-flex items-center justify-between sm:justify-start rounded-full text-white shadow-xs overflow-hidden border ${
-                          orderStage === 'paid'
-                            ? 'bg-emerald-600 border-emerald-700'
-                            : orderStage === 'placed'
-                            ? 'bg-[#D97706] border-[#B45309]'
-                            : orderStage === 'selecting'
-                            ? 'bg-[#10B981] border-[#059669]'
-                            : 'bg-[#671628] border-[#521120]'
-                        }`}>
-                          {orderStage === 'selecting' && (
+                    <div className="flex items-center gap-2 w-full sm:w-auto sm:self-auto flex-wrap justify-end">
+                      {group.period === 'today' ? (() => {
+                        const tableLiveOrders = customerOrders
+                          .filter((o) => {
+                            const oTable = String(o.tableNumber || '').replace(/^Table\s*/i, '').trim();
+                            const gTable = String(group.tableNumber || '').replace(/^Table\s*/i, '').trim();
+                            if (oTable !== gTable) return false;
+                            const st = String(o.status || '').toLowerCase();
+                            const pSt = String(o.paymentStatus || '').toLowerCase();
+                            if (st === 'cancelled' || st === 'rejected') return false;
+                            if (st === 'completed' && pSt === 'paid') return false;
+                            return true;
+                          })
+                          .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+                        const liveStatuses = rawGroupItems
+                          .map((it) => it.status || it.originalOrder?.status)
+                          .filter(Boolean);
+                        const latestTableStatus = tableLiveOrders[0]?.status || liveStatuses[0] || '';
+                        const isKitchenPreparing =
+                          ['preparing', 'on hold'].includes(String(latestTableStatus).toLowerCase()) ||
+                          tableLiveOrders.some((o) => ['preparing', 'on hold'].includes(String(o.status || '').toLowerCase())) ||
+                          liveStatuses.some((st) => ['preparing', 'on hold'].includes(String(st).toLowerCase()));
+                        const isOrderDelayed =
+                          String(latestTableStatus).toLowerCase() === 'delayed' ||
+                          tableLiveOrders.some((o) => String(o.status || '').toLowerCase() === 'delayed') ||
+                          liveStatuses.some((st) => String(st).toLowerCase() === 'delayed');
+                        const isOrderOnHold =
+                          String(latestTableStatus).toLowerCase() === 'on hold' ||
+                          tableLiveOrders.some((o) => String(o.status || '').toLowerCase() === 'on hold') ||
+                          liveStatuses.some((st) => String(st).toLowerCase() === 'on hold');
+                        const liveGroupStatus = isOrderDelayed ? 'Delayed' : isOrderOnHold ? 'On Hold' : isKitchenPreparing ? 'Preparing' : latestTableStatus;
+                        return (
+                        <>
+                          {/* 1. Preparing Time Button (Shown only after Kitchen accepts -> Preparing) */}
+                          {isKitchenPreparing && (
                             <button
                               type="button"
-                              onClick={() => handleOrdersPlace(group)}
-                              disabled={groupItems.length === 0}
-                              className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 disabled:opacity-50 transition-colors cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] text-xs sm:text-sm font-semibold shadow-2xs cursor-default whitespace-nowrap"
+                              title="Estimated kitchen preparation time: 30 minutes"
                             >
-                              <CheckCircle2 className="w-4 h-4 text-white" />
-                              <span>Place Order</span>
+                              <Clock className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                              <span>
+                                Preparing Time: {formatPrepTimer(prepSecondsLeft)}
+                                {isKitchenTimerPaused ? ' • Stopped' : ''}
+                              </span>
                             </button>
                           )}
 
-                          {orderStage === 'placed' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOrdersComplete(group)}
-                              className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-4 h-4 text-white" />
-                              <span>Complete Order</span>
-                            </button>
-                          )}
-
-                          {orderStage === 'completed' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOrdersProceedToPayment(group, groupItems, groupTotal)}
-                              className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
-                            >
-                              <CreditCard className="w-4 h-4 text-[#FABE24]" />
-                              <span>Proceed to Payment</span>
-                            </button>
-                          )}
-
-                          {orderStage === 'paid' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOrdersProceedToPayment(group, groupItems, groupTotal)}
-                              className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-4 h-4 text-white" />
-                              <span>Payment Confirmation</span>
-                            </button>
-                          )}
-
-                          <div className="w-[1px] h-4 bg-white/25" />
+                          {/* 2. Status Button */}
                           <button
                             type="button"
-                            onClick={() => toggleCard(group.id)}
-                            className="inline-flex items-center justify-center pl-2.5 pr-3.5 py-2 hover:bg-black/10 transition-colors text-white cursor-pointer"
-                            title={isCardOpen ? "Hide Table" : "Show Table"}
+                            onClick={() => {
+                              const currentIdx = STATUS_FILTER_OPTIONS.indexOf(activeCardStatus);
+                              const nextLabel = STATUS_FILTER_OPTIONS[(currentIdx + 1) % STATUS_FILTER_OPTIONS.length];
+                              setCardStatusFilter((prev) => ({
+                                ...prev,
+                                [group.id]: nextLabel
+                              }));
+                            }}
+                            className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full border text-xs sm:text-sm font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap ${
+                              activeCardStatus !== 'All Orders'
+                                ? 'bg-[#671628] text-white border-[#671628]'
+                                : 'bg-white text-[#671628] border-[#671628]/30 hover:bg-[#FAF0EB]'
+                            }`}
+                            title="Click to cycle order status filter"
                           >
-                            <ChevronDown className={`w-4 h-4 text-white transition-transform duration-200 ${isCardOpen ? 'rotate-180' : ''}`} />
+                            <span>
+                              {activeCardStatus === 'All Orders'
+                                ? (liveGroupStatus ? `Status: ${liveGroupStatus}` : 'Status')
+                                : `Status: ${activeCardStatus}`}
+                            </span>
                           </button>
-                        </div>
-                      ) : (
+
+                          {/* 3. Customer Note Input & Note Button */}
+                          <form
+                            onSubmit={(e) => handleNoteSubmit(e, group.id, group)}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={noteInputs[group.id] ?? savedNotes[group.id] ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs((prev) => ({
+                                  ...prev,
+                                  [group.id]: e.target.value
+                                }))
+                              }
+                              placeholder="Write a note..."
+                              className="px-3.5 py-2 rounded-full border border-[#E8DDD8] bg-[#FAF5EE]/60 text-xs text-[#2D2224] placeholder-[#8C8285] focus:outline-none focus:border-[#671628] w-36 sm:w-44"
+                            />
+                            <button
+                              type="submit"
+                              className={`px-3.5 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                noteSavedId === group.id
+                                  ? 'bg-[#16A34A] text-white'
+                                  : 'bg-[#671628] hover:bg-[#521120] text-white'
+                              }`}
+                            >
+                              {noteSavedId === group.id ? 'Saved' : 'Note'}
+                            </button>
+                          </form>
+
+                          {(() => {
+                            const hasUncompletedLiveOrder = tableLiveOrders.some(
+                              (o) => !['completed', 'cancelled', 'rejected'].includes(String(o.status || '').toLowerCase())
+                            );
+                            const hasUnpaidLiveOrder = tableLiveOrders.some(
+                              (o) =>
+                                !['cancelled', 'rejected'].includes(String(o.status || '').toLowerCase()) &&
+                                String(o.paymentStatus || '').toLowerCase() !== 'paid'
+                            );
+                            const isGroupPaid =
+                              !hasUnpaidLiveOrder && (
+                                orderStage === 'paid' ||
+                                (tableLiveOrders.length > 0 && tableLiveOrders.every(
+                                  (o) =>
+                                    ['cancelled', 'rejected'].includes(String(o.status || '').toLowerCase()) ||
+                                    String(o.paymentStatus || '').toLowerCase() === 'paid'
+                                ))
+                              );
+                            const hasUnplacedDishes = groupItems.some((it) => !it.rawOrderId);
+                            const effectiveStage = isGroupPaid
+                              ? 'paid'
+                              : hasUnplacedDishes
+                              ? 'selecting'
+                              : (orderStage === 'paid' && hasUnpaidLiveOrder)
+                              ? 'completed'
+                              : (orderStage === 'placed' && tableLiveOrders.length === 0 && groupItems.length > 0)
+                              ? 'selecting'
+                              : orderStage;
+                            return (
+                              <div className={`w-full sm:w-auto inline-flex items-center justify-between sm:justify-start rounded-full text-white shadow-xs overflow-hidden border ${
+                                effectiveStage === 'paid'
+                                  ? 'bg-emerald-600 border-emerald-700'
+                                  : effectiveStage === 'selecting'
+                                  ? 'bg-[#10B981] border-[#059669]'
+                                  : effectiveStage === 'placed'
+                                  ? 'bg-[#D97706] border-[#B45309]'
+                                  : 'bg-[#671628] border-[#521120]'
+                              }`}>
+                                {effectiveStage === 'selecting' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOrdersPlace(group)}
+                                    disabled={groupItems.length === 0}
+                                    className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 disabled:opacity-50 transition-colors cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4 text-white" />
+                                    <span>Place Order</span>
+                                  </button>
+                                )}
+
+                                {effectiveStage === 'placed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOrdersComplete(group)}
+                                    className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4 text-white" />
+                                    <span>Complete Order</span>
+                                  </button>
+                                )}
+
+                                {effectiveStage === 'completed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOrdersProceedToPayment(group, groupItems, groupTotal)}
+                                    className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
+                                  >
+                                    <CreditCard className="w-4 h-4 text-[#FABE24]" />
+                                    <span>Proceed to Payment</span>
+                                  </button>
+                                )}
+
+                                {effectiveStage === 'paid' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOrdersProceedToPayment(group, groupItems, groupTotal)}
+                                    className="flex-1 sm:flex-initial inline-flex items-center justify-center sm:justify-start gap-2 pl-4 sm:pl-5 pr-2.5 py-2 text-xs sm:text-sm font-semibold hover:bg-black/10 transition-colors cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4 text-white" />
+                                    <span>Paid</span>
+                                  </button>
+                                )}
+
+                                <div className="w-[1px] h-4 bg-white/25" />
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCard(group.id)}
+                                  className="inline-flex items-center justify-center pl-2.5 pr-3.5 py-2 hover:bg-black/10 transition-colors text-white cursor-pointer"
+                                  title={isCardOpen ? "Hide Table" : "Show Table"}
+                                >
+                                  <ChevronDown className={`w-4 h-4 text-white transition-transform duration-200 ${isCardOpen ? 'rotate-180' : ''}`} />
+                                </button>
+                              </div>
+                            );
+                          })()}
+                        </>
+                        );
+                      })() : (
                         <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
-                          <Link
-                            to={`/customer/invoice?table=${group.tableNumber}&booking=${group.bookingId}`}
-                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[#671628]/30 bg-white hover:bg-[#FAF0EB] text-[#671628] text-xs font-semibold transition-all shadow-2xs"
+                          <button
+                            type="button"
+                            onClick={() => handleOpenInvoiceModal(group, groupItems, groupTotal)}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[#671628]/30 bg-white hover:bg-[#FAF0EB] text-[#671628] text-xs font-semibold transition-all shadow-2xs cursor-pointer"
                             title="View Receipt & Invoice"
                           >
-                            <CreditCard className="w-3.5 h-3.5 text-[#671628]" />
+                            <Receipt className="w-3.5 h-3.5 text-[#671628]" />
                             <span>Invoice</span>
-                          </Link>
+                          </button>
                           <button
                             type="button"
                             onClick={() => toggleCard(group.id)}
@@ -1412,7 +2197,7 @@ export const CustomerOrdersPage = () => {
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div className="flex items-center gap-2">
                           <CalendarCheck className="w-5 h-5 text-[#671628]" />
-                          <span className="font-serif font-bold text-sm sm:text-base text-[#5B1121]">Confirmed Table Reservation</span>
+                          <span className="font-hanken font-bold text-sm sm:text-base text-[#5B1121]">Confirmed Table Reservation</span>
                         </div>
                         <Link
                           to="/customer/bookings"
@@ -1424,7 +2209,7 @@ export const CustomerOrdersPage = () => {
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 text-xs pt-1">
                         <div className="bg-white p-3 rounded-xl border border-[#EFE7E4]">
-                          <span className="text-[#796B6E] block mb-1">Date & Time</span>
+                          <span className="text-[#796B6E] block mb-1">Time</span>
                           <span className="font-bold text-[#2D2224]">{group.date} • {group.time}</span>
                         </div>
                         <div className="bg-white p-3 rounded-xl border border-[#EFE7E4]">
@@ -1477,17 +2262,19 @@ export const CustomerOrdersPage = () => {
                         <table className="w-full text-left border-collapse min-w-[780px]">
                           <thead>
                             <tr className="bg-[#FAF0EB] text-[#4A2D33] text-xs sm:text-sm font-semibold">
-                              <th className="py-3.5 px-4 rounded-l-2xl w-60">Date & Time</th>
-                              <th className="py-3.5 px-4 w-44">Order Type</th>
+                              <th className="py-3.5 px-4 rounded-l-2xl w-40">Time</th>
+                              <th className="py-3.5 px-4 w-36">Order Type</th>
+                              <th className="py-3.5 px-4 w-36">Station</th>
                               <th className="py-3.5 px-4">Order Details</th>
-                              <th className="py-3.5 px-4 text-center w-24">Qty</th>
-                              <th className="py-3.5 px-4 text-right rounded-r-2xl pr-6 w-36">Amount</th>
+                              <th className="py-3.5 px-4 w-44">Customization</th>
+                              <th className="py-3.5 px-4 text-center w-20">Qty</th>
+                              <th className="py-3.5 px-4 text-right rounded-r-2xl pr-6 w-32">Amount</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#F5EDE8] text-xs sm:text-sm font-hanken">
                             {groupItems.length === 0 ? (
                               <tr>
-                                <td colSpan="5" className="py-8 text-center text-[#75696B]">
+                                <td colSpan="7" className="py-8 text-center text-[#75696B]">
                                   <div className="flex flex-col items-center justify-center gap-2">
                                     <Utensils className="w-6 h-6 text-[#671628]/40" />
                                     <span className="font-medium">No dishes ordered yet for Table {group.tableNumber}.</span>
@@ -1569,7 +2356,7 @@ export const CustomerOrdersPage = () => {
               </div>
 
               <div className="space-y-1">
-                <h3 className="font-serif text-lg font-bold text-[#2D2528]">
+                <h3 className="font-hanken text-lg font-bold text-[#2D2528]">
                   Remove Dish from Order?
                 </h3>
                 <p className="text-xs text-[#5E5052] leading-relaxed">
@@ -1604,12 +2391,139 @@ export const CustomerOrdersPage = () => {
           orderId={sessionStorage.getItem(QR_ORDER_ID_KEY) || ''}
           items={paymentModalGroup?.items || []}
           totalAmount={paymentModalGroup?.total || 0}
+          advancePaid={paymentModalGroup?.advancePaid || 0}
           customerName={currentUser?.name || 'Guest'}
           customerEmail={currentUser?.email || ''}
           customerPhone={currentUser?.phone || ''}
           initialReceipt={orderStage === 'paid' ? paymentReceipt : null}
           onPaymentSuccess={handleOrdersPaymentSuccess}
         />
+
+        {/* Invoice Bill Modal */}
+        {invoiceModalData && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-lg w-full border border-[#EFE7E4] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
+              <div className="bg-[#671628] px-6 py-4 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+                    <Receipt className="w-5 h-5 text-[#FABE24]" />
+                  </div>
+                  <div>
+                    <h3 className="font-hanken font-bold text-base leading-tight">Tax Invoice &amp; Dining Bill</h3>
+                    <p className="text-[11px] text-white/80 font-mono">{invoiceModalData.invoiceNo}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModalData(null)}
+                  className="p-1.5 rounded-full hover:bg-white/15 text-white/90 cursor-pointer"
+                  aria-label="Close invoice"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 text-xs sm:text-sm max-h-[75vh] overflow-y-auto">
+                <div className="grid grid-cols-2 gap-3 bg-[#FAF5EE] rounded-2xl p-3.5 border border-[#EFE7E4] text-xs">
+                  <div>
+                    <span className="text-[#796B6E] block">Customer</span>
+                    <span className="font-bold text-[#2D2224]">{invoiceModalData.customerName}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#796B6E] block">Table &amp; Area</span>
+                    <span className="font-bold text-[#2D2224]">
+                      Table {invoiceModalData.tableNumber} ({invoiceModalData.tableSeats}-Seater)
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#796B6E] block">Order ID</span>
+                    <span className="font-mono font-bold text-[#671628]">{invoiceModalData.orderId}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#796B6E] block">Date &amp; Time</span>
+                    <span className="font-semibold text-[#2D2224]">
+                      {invoiceModalData.date}{invoiceModalData.time ? ` • ${invoiceModalData.time}` : ''}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="border border-[#EFE7E4] rounded-2xl overflow-hidden">
+                  <div className="bg-[#FAF0EB] px-4 py-2.5 flex items-center justify-between text-[11px] font-bold text-[#4A2D33] uppercase">
+                    <span>Ordered Dishes</span>
+                    <span>Amount</span>
+                  </div>
+                  <div className="divide-y divide-[#F5EDE8] max-h-48 overflow-y-auto">
+                    {invoiceModalData.items.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-xs text-[#796B6E]">No items recorded.</div>
+                    ) : (
+                      invoiceModalData.items.map((item, idx) => (
+                        <div key={item.id || idx} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#2D2224] truncate">
+                              {item.qty} × {item.details}
+                            </p>
+                            {item.customization && item.customization !== 'Standard' && (
+                              <p className="text-[11px] text-[#796B6E] truncate">{item.customization}</p>
+                            )}
+                          </div>
+                          <span className="font-bold font-mono text-[#2D2224] shrink-0">
+                            ₹{Number(item.amount || 0).toFixed(2)}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-[#FAF5EE] rounded-2xl p-4 border border-[#EFE7E4] space-y-2 text-xs">
+                  <div className="flex justify-between text-[#796B6E]">
+                    <span>Items Subtotal</span>
+                    <span className="font-mono font-semibold text-[#2D2224]">
+                      ₹{invoiceModalData.subtotal.toFixed(2)}
+                    </span>
+                  </div>
+                  {invoiceModalData.advanceDeducted > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Advance Deducted ({invoiceModalData.tableSeats} Chair Table)</span>
+                      <span className="font-mono font-semibold">
+                        -₹{invoiceModalData.advanceDeducted.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between items-center pt-2 border-t border-[#E8DDD8]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-[#2D2224]">Total Paid</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {invoiceModalData.paymentStatus} • {invoiceModalData.paymentMethod}
+                      </span>
+                    </div>
+                    <span className="font-mono font-bold text-lg text-[#671628]">
+                      ₹{invoiceModalData.netAmount.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#671628] text-[#671628] hover:bg-[#FAF0EB] text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Invoice</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceModalData(null)}
+                    className="px-5 py-2 rounded-full bg-[#671628] hover:bg-[#521120] text-white text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
       </div>
     </div>

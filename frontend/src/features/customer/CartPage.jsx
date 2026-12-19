@@ -138,7 +138,7 @@ export const CartPage = () => {
               <span className="text-xs font-bold uppercase tracking-wider text-[#75696B]">Table Dining Cart</span>
               <Sparkles className="w-4 h-4 text-[#C8A66B]" />
             </div>
-            <h1 className="font-serif text-3xl font-bold text-[#2D2528]">Your Curated Selection</h1>
+            <h1 className="font-hanken text-3xl font-bold text-[#2D2528]">Your Curated Selection</h1>
             <p className="text-xs text-[#75696B] mt-1">
               Review your dishes and dispatch them directly to our executive culinary brigade.
             </p>
@@ -156,7 +156,7 @@ export const CartPage = () => {
             <div className="w-16 h-16 rounded-full bg-[#F4EDE8] text-[#75696B] mx-auto flex items-center justify-center">
               <ShoppingBag className="w-8 h-8" />
             </div>
-            <h3 className="font-serif text-2xl font-bold text-[#2D2528]">Your Table Order is Empty</h3>
+            <h3 className="font-hanken text-2xl font-bold text-[#2D2528]">Your Table Order is Empty</h3>
             <p className="text-sm text-[#75696B] max-w-md mx-auto">
               You haven't selected any dishes yet. Browse our exquisite appetizers, signature steaks, and artisan desserts.
             </p>
@@ -175,7 +175,7 @@ export const CartPage = () => {
             <div className="lg:col-span-2 space-y-4">
               <div className="bg-white rounded-3xl p-6 border border-[#E8DDD8] shadow-sm space-y-4">
                 <div className="flex justify-between items-center pb-3 border-b border-[#E8DDD8]">
-                  <h3 className="font-serif text-xl font-bold text-[#2D2528]">
+                  <h3 className="font-hanken text-xl font-bold text-[#2D2528]">
                     Order Items ({cart.reduce((a, b) => a + b.qty, 0)})
                   </h3>
                   <button
@@ -197,7 +197,7 @@ export const CartPage = () => {
                         />
                         <div>
                           <span className="text-[10px] uppercase font-bold text-[#75696B]">{item.category}</span>
-                          <h4 className="font-serif font-bold text-base sm:text-lg text-[#2D2528]">
+                          <h4 className="font-hanken font-bold text-base sm:text-lg text-[#2D2528]">
                             {item.name}
                           </h4>
                           <p className="font-mono text-xs font-bold text-[#75696B] mt-0.5">
@@ -262,7 +262,7 @@ export const CartPage = () => {
               {/* Table Selection Card */}
               <div className="bg-white rounded-3xl p-6 border border-[#E8DDD8] shadow-sm space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-serif text-lg font-bold text-[#2D2528]">Table Delivery Details</h3>
+                  <h3 className="font-hanken text-lg font-bold text-[#2D2528]">Table Delivery Details</h3>
                   <span className="flex items-center gap-1 text-[11px] font-bold text-[#4C1824] bg-[#4C1824]/10 px-2.5 py-0.5 rounded-full">
                     <QrCode className="w-3 h-3" /> Seated: Table {selectedTable}
                   </span>
@@ -296,7 +296,7 @@ export const CartPage = () => {
 
               {/* Coupon / Promo Card */}
               <div className="bg-white rounded-3xl p-6 border border-[#E8DDD8] shadow-sm space-y-3">
-                <h3 className="font-serif text-lg font-bold text-[#2D2528]">Promotional Privilege</h3>
+                <h3 className="font-hanken text-lg font-bold text-[#2D2528]">Promotional Privilege</h3>
                 
                 {appliedCoupon ? (
                   <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-300 flex items-center justify-between">
@@ -341,7 +341,7 @@ export const CartPage = () => {
 
               {/* Grand Total Breakdown */}
               <div className="bg-white rounded-3xl p-6 border border-[#E8DDD8] shadow-sm space-y-4">
-                <h3 className="font-serif text-lg font-bold text-[#2D2528]">Order Summary</h3>
+                <h3 className="font-hanken text-lg font-bold text-[#2D2528]">Order Summary</h3>
 
                 <div className="space-y-2 text-xs border-b border-[#E8DDD8] pb-4">
                   <div className="flex justify-between">
@@ -365,8 +365,8 @@ export const CartPage = () => {
                 </div>
 
                 <div className="flex justify-between items-baseline pt-2">
-                  <span className="font-serif text-lg font-bold text-[#2D2528]">Grand Total:</span>
-                  <span className="font-serif text-2xl font-bold text-[#75696B]">{formatCurrency(grandTotal)}</span>
+                  <span className="font-hanken text-lg font-bold text-[#2D2528]">Grand Total:</span>
+                  <span className="font-hanken text-2xl font-bold text-[#75696B]">{formatCurrency(grandTotal)}</span>
                 </div>
 
                 <Button

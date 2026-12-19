@@ -32,6 +32,7 @@ export const ProfilePage = () => {
     currentUser?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80'
   );
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const fileInputRef = useRef(null);
 
@@ -60,10 +61,31 @@ export const ProfilePage = () => {
 
   const handleSave = (e) => {
     e.preventDefault();
+    const cleanName = name.replace(/[^A-Za-z\s]/g, '').trim().slice(0, 30);
+    const cleanEmail = email.trim();
+    const cleanPhone = phone.replace(/\D/g, '').slice(0, 10);
+
+    if (!cleanName) {
+      setFormError('Full Name must contain alphabets only (max 30 characters).');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setFormError('Please enter a valid email address (e.g. name@example.com).');
+      return;
+    }
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      setFormError('Contact Phone must be exactly 10 digits.');
+      return;
+    }
+
+    setFormError('');
+    setName(cleanName);
+    setEmail(cleanEmail);
+    setPhone(cleanPhone);
     updateUserProfile({
-      name,
-      email,
-      phone,
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
       avatar
     });
     setIsEditing(false);
@@ -105,7 +127,7 @@ export const ProfilePage = () => {
 
   return (
     <div className="bg-[#FAF7F2] min-h-screen pb-20 font-hanken">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-8 space-y-5 sm:space-y-7">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-8 space-y-5 sm:space-y-7">
         
         {/* Navigation Tabs matching Reference Image */}
         <CustomerNavTabs />
@@ -171,7 +193,7 @@ export const ProfilePage = () => {
                 </div>
 
                 {/* Name */}
-                <h1 className="font-serif text-2xl sm:text-3xl lg:text-4xl font-bold text-[#420D19] tracking-tight break-words">
+                <h1 className="font-hanken text-2xl sm:text-3xl lg:text-4xl font-bold text-[#420D19] tracking-tight break-words">
                   {name}
                 </h1>
 
@@ -212,15 +234,24 @@ export const ProfilePage = () => {
 
           {/* Edit Profile Form (Inline when toggled) */}
           {isEditing && (
-            <form onSubmit={handleSave} className="p-4 sm:p-5 rounded-2xl bg-[#FAF0EB]/60 border border-[#671628]/15 space-y-4 animate-in fade-in">
-              <h3 className="font-serif text-base sm:text-lg font-bold text-[#420D19]">Update Profile Details</h3>
+            <form onSubmit={handleSave} className="p-4 sm:p-5 rounded-2xl bg-[#FAF0EB]/60 border border-[#671628]/15 space-y-4 animate-in fade-in" noValidate>
+              <h3 className="font-hanken text-base sm:text-lg font-bold text-[#420D19]">Update Profile Details</h3>
+              {formError && (
+                <div className="p-2.5 rounded-xl bg-[#FEECEC] border border-[#FCD6D6] text-xs font-semibold text-[#671628]">
+                  {formError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#796B6E] mb-1">Full Name</label>
                   <input
                     type="text"
+                    maxLength={30}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      setFormError('');
+                      setName(e.target.value.replace(/[^A-Za-z\s]/g, '').slice(0, 30));
+                    }}
                     className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E5DDD9] text-xs sm:text-sm text-[#2D2224] focus:outline-hidden focus:border-[#671628]"
                     required
                   />
@@ -230,7 +261,15 @@ export const ProfilePage = () => {
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setFormError('');
+                      const noSpace = e.target.value.replace(/\s/g, '');
+                      const atIdx = noSpace.indexOf('@');
+                      const sanitized = atIdx === -1
+                        ? noSpace
+                        : `${noSpace.slice(0, atIdx)}@${noSpace.slice(atIdx + 1).replace(/(\.com).*$/i, '$1')}`;
+                      setEmail(sanitized);
+                    }}
                     className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E5DDD9] text-xs sm:text-sm text-[#2D2224] focus:outline-hidden focus:border-[#671628]"
                     required
                   />
@@ -239,8 +278,13 @@ export const ProfilePage = () => {
                   <label className="block text-xs font-bold text-[#796B6E] mb-1">Contact Phone</label>
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      setFormError('');
+                      setPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                    }}
                     className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E5DDD9] text-xs sm:text-sm text-[#2D2224] focus:outline-hidden focus:border-[#671628]"
                     required
                   />
@@ -318,7 +362,7 @@ export const ProfilePage = () => {
           <div>
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-[#8B1D2C]" />
-              <h2 className="font-serif text-xl sm:text-2xl font-bold text-[#420D19] tracking-tight">
+              <h2 className="font-hanken text-xl sm:text-2xl font-bold text-[#420D19] tracking-tight">
                 Customer Portal Flow Hub
               </h2>
             </div>
@@ -351,7 +395,7 @@ export const ProfilePage = () => {
 
                     {/* Content */}
                     <div className="flex-1 min-w-0">
-                      <h4 className="font-serif font-bold text-sm sm:text-[15px] text-[#2D2224] group-hover:text-[#5B1121] transition-colors leading-tight">
+                      <h4 className="font-hanken font-bold text-sm sm:text-[15px] text-[#2D2224] group-hover:text-[#5B1121] transition-colors leading-tight">
                         {item.title}
                       </h4>
                       <p className="text-[11px] text-[#796B6E] leading-snug mt-0.5 font-sans">

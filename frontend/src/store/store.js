@@ -1,19 +1,47 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { 
-  ROLES, 
-  INITIAL_BOOKINGS, 
-  INITIAL_MENU_ITEMS, 
-  INITIAL_TABLES, 
-  INITIAL_SESSIONS, 
+import {
+  ROLES,
+  INITIAL_BOOKINGS,
+  INITIAL_MENU_ITEMS,
+  INITIAL_TABLES,
+  INITIAL_SESSIONS,
   INITIAL_ORDERS,
   INITIAL_WAITING_LIST,
   INITIAL_OFFERS,
   INITIAL_REVIEWS,
   INITIAL_COMPLAINTS,
-  INITIAL_INVENTORY 
+  INITIAL_INVENTORY
 } from '../utils/constants';
 import { getStoredItem, setStoredItem, generateBookingId, generateSessionId, getQrCodeUrl } from '../utils/helpers';
 import { clearAllOrderFlowStorage } from '../utils/orderFlowStorage';
+import { writeTableStatusOverride } from '../utils/tableReservations';
+import apiClient from '../api/axiosClient';
+
+const REALTIME_CHANNEL_NAME = 'lunar_realtime_sync';
+const REALTIME_STORAGE_KEY = 'lunar_realtime_sync_ping';
+
+const broadcastRealtimeSync = (scope = 'all') => {
+  const payload = { scope, ts: Date.now() };
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(REALTIME_CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    }
+  } catch {
+    // ignore BroadcastChannel errors
+  }
+  try {
+    localStorage.setItem(REALTIME_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.dispatchEvent(new CustomEvent('lunar-realtime-sync', { detail: payload }));
+  } catch {
+    // ignore custom event errors
+  }
+};
 
 // Preset credentials for instant testing across all 6 portals
 export const DEMO_USERS = {
@@ -74,11 +102,21 @@ export const DEMO_USERS = {
   }
 };
 
-const AppContext = createContext(null);
+const AppContext = globalThis.__LUNAR_APP_CONTEXT__ || (globalThis.__LUNAR_APP_CONTEXT__ = createContext(null));
 
 export const AppProvider = ({ children }) => {
-  // 1. Current Authenticated User (Default to DEMO_USERS.admin for testing)
-  const [currentUser, setCurrentUser] = useState(() => getStoredItem('aura_user', DEMO_USERS.admin));
+  // 1. Current Authenticated User (Starts logged out; isolated per browser tab via sessionStorage)
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const tabUser = sessionStorage.getItem('aura_user');
+      if (tabUser !== null) {
+        return JSON.parse(tabUser);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
 
   // 2. Physical Tables
   const [tables, setTables] = useState(() => getStoredItem('aura_tables', INITIAL_TABLES));
@@ -86,11 +124,170 @@ export const AppProvider = ({ children }) => {
   // 3. Dining Table Sessions (Daily 6-digit session number)
   const [sessions, setSessions] = useState(() => getStoredItem('aura_sessions', INITIAL_SESSIONS));
 
-  // 4. Reservations / Bookings
+  // 4. Reservations / Bookings (Neon PostgreSQL single source of truth via Django API)
   const [bookings, setBookings] = useState(() => getStoredItem('aura_bookings', INITIAL_BOOKINGS));
 
-  // 5. Orders (Linked to 6-digit Session ID)
+  const upsertBookingState = (bookingObj) => {
+    if (!bookingObj?.id) return;
+    setBookings((prev) => {
+      const exists = prev.some((b) => b.id === bookingObj.id);
+      if (exists) {
+        return prev.map((b) => (b.id === bookingObj.id ? { ...b, ...bookingObj } : b));
+      }
+      return [bookingObj, ...prev];
+    });
+  };
+
+  const refreshBookings = async () => {
+    const res = await apiClient.get('/reservations/');
+    if (res?.ok && Array.isArray(res.data?.reservations)) {
+      const serverList = res.data.reservations;
+      setBookings((prev) => {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(serverList)) return prev;
+        } catch {
+          // fall through to update
+        }
+        return serverList;
+      });
+      return serverList;
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    refreshBookings();
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshBookings();
+      }
+    }, 3000);
+    const handleFocus = () => refreshBookings();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshBookings();
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  // Keep other open portal tabs in sync when a reservation is saved locally.
+  useEffect(() => {
+    const handleBookingStorage = (event) => {
+      if (event.key !== 'aura_bookings' || !event.newValue) return;
+      try {
+        const syncedBookings = JSON.parse(event.newValue);
+        if (Array.isArray(syncedBookings)) setBookings(syncedBookings);
+      } catch {
+        // Ignore malformed local storage updates and keep the current booking list.
+      }
+    };
+    window.addEventListener('storage', handleBookingStorage);
+    return () => window.removeEventListener('storage', handleBookingStorage);
+  }, []);
+
+  // Keep each tab's login session independent so logging in/out in another tab
+  // never switches or logs out an already-open portal tab.
+
+  // 5. Orders & Payments (Synced with Django + Neon PostgreSQL)
   const [orders, setOrders] = useState(() => getStoredItem('aura_orders', INITIAL_ORDERS));
+  const [payments, setPayments] = useState(() => getStoredItem('aura_payments', []));
+
+  const refreshOrders = async () => {
+    const res = await apiClient.get('/orders/');
+    if (res?.ok && Array.isArray(res.data?.orders)) {
+      const serverList = res.data.orders;
+      setOrders((prev) => {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(serverList)) return prev;
+        } catch {
+          // fall through to update
+        }
+        return serverList;
+      });
+      return serverList;
+    }
+    return null;
+  };
+
+  const refreshPayments = async () => {
+    const res = await apiClient.get('/payments/');
+    if (res?.ok && Array.isArray(res.data?.payments)) {
+      const serverList = res.data.payments;
+      setPayments((prev) => {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(serverList)) return prev;
+        } catch {
+          // fall through to update
+        }
+        return serverList;
+      });
+      return serverList;
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    refreshOrders();
+    refreshPayments();
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshOrders();
+        refreshPayments();
+      }
+    }, 3000);
+    const handleFocus = () => {
+      refreshOrders();
+      refreshPayments();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshOrders();
+        refreshPayments();
+      }
+    };
+    const handleSyncScope = (scope) => {
+      if (scope === 'orders' || scope === 'all') refreshOrders();
+      if (scope === 'payments' || scope === 'all') refreshPayments();
+      if (scope === 'bookings' || scope === 'all') refreshBookings();
+    };
+    let bc = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel(REALTIME_CHANNEL_NAME);
+        bc.onmessage = (e) => handleSyncScope(e?.data?.scope || 'all');
+      }
+    } catch {
+      // ignore
+    }
+    const handleRealtimeStorage = (e) => {
+      if (e.key !== REALTIME_STORAGE_KEY || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        handleSyncScope(parsed?.scope || 'all');
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleRealtimeStorage);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleRealtimeStorage);
+      try {
+        bc?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   // 6. Menu Catalog (Auto-sync if catalog expanded)
   const [menuItems, setMenuItems] = useState(() => {
@@ -127,8 +324,14 @@ export const AppProvider = ({ children }) => {
     { id: 3, title: "Low Stock Trigger", message: "Dry-Aged Ribeye inventory is below threshold (18 cuts).", time: "1 hr ago", unread: false }
   ]));
 
-  // Auto-persist all synchronized states
-  useEffect(() => { setStoredItem('aura_user', currentUser); }, [currentUser]);
+  // Auto-persist tab-local user session and synchronized shared states
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('aura_user', JSON.stringify(currentUser));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [currentUser]);
   useEffect(() => { setStoredItem('aura_tables', tables); }, [tables]);
   useEffect(() => { setStoredItem('aura_sessions', sessions); }, [sessions]);
   useEffect(() => { setStoredItem('aura_bookings', bookings); }, [bookings]);
@@ -170,6 +373,11 @@ export const AppProvider = ({ children }) => {
     // Never auto-add menu items, cart items, or active table QR sessions on login
     clearMenuOrderDraftState();
     setCart([]);
+    try {
+      sessionStorage.setItem('aura_user', JSON.stringify(user));
+    } catch {
+      // Ignore storage quota errors
+    }
     setCurrentUser(user);
     return user;
   };
@@ -177,6 +385,12 @@ export const AppProvider = ({ children }) => {
   const logout = () => {
     clearMenuOrderDraftState();
     setCart([]);
+    try {
+      sessionStorage.setItem('aura_user', 'null');
+    } catch {
+      // Ignore storage quota errors
+    }
+    setStoredItem('aura_user', null);
     setCurrentUser(null);
   };
 
@@ -188,8 +402,8 @@ export const AppProvider = ({ children }) => {
   const updateTableStatus = (tableId, newStatus) => {
     setTables(prev => prev.map(t => {
       if (t.id === tableId || t.number === tableId) {
-        return { 
-          ...t, 
+        return {
+          ...t,
           status: newStatus,
           activeSessionId: (newStatus === 'Available' || newStatus === 'Cleaning') ? null : t.activeSessionId
         };
@@ -236,11 +450,11 @@ export const AppProvider = ({ children }) => {
 
     // Update Table to Occupied with activeSessionId
     setTables(prev => prev.map(t => {
-      const match = t.number === cleanTableNum || 
-                    t.number === parseInt(cleanTableNum.replace(/^T0?/, ''), 10) ||
-                    t.id === tableId || 
-                    t.id === cleanTableNum ||
-                    t.id === `T-${cleanTableNum.padStart(2, '0')}`;
+      const match = t.number === cleanTableNum ||
+        t.number === parseInt(cleanTableNum.replace(/^T0?/, ''), 10) ||
+        t.id === tableId ||
+        t.id === cleanTableNum ||
+        t.id === `T-${cleanTableNum.padStart(2, '0')}`;
       return match ? {
         ...t,
         status: "Occupied",
@@ -302,38 +516,67 @@ export const AppProvider = ({ children }) => {
     addNotification("Table Cleared", `Table ${session.tableNumber} moved to Cleaning.`);
   };
 
-  // ORDER MANAGEMENT (Linked to Session ID)
-  const placeOrder = ({ sessionId, tableNumber, items, placedBy = "Customer", waiter = "Julian Vance" }) => {
+  // ORDER MANAGEMENT (Linked to Session ID & Neon PostgreSQL)
+  const placeOrder = ({ sessionId, tableNumber, items, placedBy = "Customer", waiter = "Julian Vance", reservationId = "", idempotencyKey = "", userId = null, customerEmail = "", customerName = "" }) => {
     const orderId = "ORD-" + Math.floor(100 + Math.random() * 900);
     const kotId = "KOT-" + Math.floor(100 + Math.random() * 900);
     const cleanTableNum = String(tableNumber).replace(/^Table\s*/i, '').trim();
+    const idemKey = idempotencyKey || `idem-${cleanTableNum}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     const newOrder = {
       id: orderId,
       kotId,
       sessionId,
+      reservationId,
+      userId,
+      customerEmail,
+      customerName: customerName || placedBy,
       tableNumber: cleanTableNum,
       waiter,
       placedBy,
       time: "Just now",
-      status: "New", // New -> Accepted -> Preparing -> Ready to Serve -> Served
+      status: "Placed",
+      paymentStatus: "Pending",
       rejectReason: "",
       isDelayed: false,
       items: items.map(item => ({
         id: item.id,
         name: item.name,
+        category: item.category || "",
         price: item.price,
         qty: item.qty || 1,
+        veg: item.veg !== false,
+        customization: item.customization || "",
         notes: item.notes || "",
-        customizations: item.customizations || ""
+        customizations: item.customizations || item.customization || ""
       }))
     };
 
-    // Add Order
-    setOrders(prev => [newOrder, ...prev]);
-
     // Recalculate Session Bill
     const orderSum = items.reduce((sum, it) => sum + (it.price * (it.qty || 1)), 0);
+
+    // Add Order optimistically
+    setOrders(prev => [newOrder, ...prev]);
+
+    // Sync to Django + Neon Postgres API atomically
+    const actorRole = String(placedBy).toLowerCase().includes('waiter') ? 'Waiter' : 'Customer';
+    apiClient.post(
+      '/orders/',
+      {
+        ...newOrder,
+        totalAmount: orderSum,
+        idempotencyKey: idemKey
+      },
+      {
+        'X-Portal-Role': actorRole,
+        'X-Idempotency-Key': idemKey
+      }
+    ).then((res) => {
+      if (res?.ok && res.data?.order) {
+        setOrders(prev => prev.map(o => o.id === orderId ? res.data.order : o));
+        broadcastRealtimeSync('orders');
+      }
+    });
     setSessions(prev => prev.map(s => {
       if (s.sessionId === sessionId) {
         const newSubtotal = s.subtotal + orderSum;
@@ -356,16 +599,251 @@ export const AppProvider = ({ children }) => {
     return orderId;
   };
 
-  const updateOrderStatus = (orderId, newStatus, rejectReason = "") => {
+  const submitWaiterOrder = async ({
+    id,
+    kotId,
+    sessionId = '',
+    tableNumber,
+    reservationId = '',
+    customerName,
+    waiter,
+    priority = 'Normal',
+    station = 'Main Course',
+    orderCustomization = '',
+    customerNote = '',
+    items = [],
+    idempotencyKey,
+    existingOrderId = ''
+  }) => {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { ok: false, error: 'Add at least one dish before sending the order.' };
+    }
+    const totalAmount = items.reduce(
+      (sum, item) => sum + (Number(item.price) || 0) * (Number(item.qty) || 1),
+      0
+    );
+    const existingOrder = existingOrderId
+      ? (Array.isArray(orders) ? orders.find((order) => String(order.id) === String(existingOrderId)) : null)
+      : null;
+    const resolvedSessionId = sessionId || existingOrder?.sessionId || '';
+    const orderPayload = {
+      id,
+      kotId,
+      sessionId: resolvedSessionId,
+      tableNumber,
+      reservationId,
+      customerName: String(customerName || '').trim(),
+      waiter: String(waiter || 'Waiter'),
+      placedBy: 'Waiter',
+      priority,
+      station,
+      orderCustomization,
+      customerNote,
+      paymentStatus: 'Pending',
+      items: items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        category: item.category || '',
+        price: Number(item.price) || 0,
+        qty: Math.max(1, Number(item.qty) || 1),
+        veg: item.veg !== false,
+        customization: item.customization || '',
+        notes: item.notes || ''
+      })),
+      totalAmount,
+      idempotencyKey
+    };
+
+    const requestHeaders = {
+      'X-Portal-Role': 'Waiter',
+      ...(idempotencyKey && !existingOrderId ? { 'X-Idempotency-Key': idempotencyKey } : {})
+    };
+    const response = existingOrderId
+      ? await apiClient.patch(
+        `/orders/${encodeURIComponent(existingOrderId)}/`,
+        orderPayload,
+        requestHeaders
+      )
+      : await apiClient.post(
+        '/orders/',
+        orderPayload,
+        requestHeaders
+      );
+    if (!response?.ok || !response.data?.order) {
+      return { ok: false, status: response?.status, error: response?.error || 'The order could not be saved. Please retry.' };
+    }
+
+    const savedOrder = response.data.order;
+    setOrders((previous) => [savedOrder, ...previous.filter((order) => order.id !== savedOrder.id)]);
+    if (resolvedSessionId && (existingOrderId || !response.data.duplicate)) {
+      const previousAmount = existingOrderId ? Number(existingOrder?.totalAmount) || 0 : 0;
+      const amountDelta = totalAmount - previousAmount;
+      setSessions((previous) => previous.map((session) => {
+        if (String(session.sessionId) !== String(resolvedSessionId)) return session;
+        const subtotal = Math.max(0, (Number(session.subtotal) || 0) + amountDelta);
+        const tax = Number((subtotal * 0.09).toFixed(2));
+        const serviceCharge = Number((subtotal * 0.10).toFixed(2));
+        const total = Number((subtotal + tax + serviceCharge - (Number(session.advancePayment) || 0)).toFixed(2));
+        return {
+          ...session,
+          orders: existingOrderId
+            ? (session.orders || [])
+            : [...(session.orders || []), savedOrder.id],
+          subtotal,
+          tax,
+          serviceCharge,
+          total: Math.max(0, total)
+        };
+      }));
+    }
+    addNotification(
+      existingOrderId ? 'Customer Order Updated' : 'New Kitchen Order',
+      existingOrderId
+        ? `Order #${savedOrder.id} updated for Table ${savedOrder.tableNumber}.`
+        : `Order #${savedOrder.id} sent for Table ${savedOrder.tableNumber}.`
+    );
+    broadcastRealtimeSync('orders');
+    return { ok: true, order: savedOrder };
+  };
+
+  const updateOrderStatus = async (orderId, newStatus, actorRoleOrReason = "") => {
+    const knownRoles = ['Kitchen', 'Waiter', 'Admin', 'Manager', 'Reception', 'Customer'];
+    const actorRole = knownRoles.includes(actorRoleOrReason)
+      ? actorRoleOrReason
+      : newStatus === 'Completed'
+        ? 'Waiter'
+        : 'Kitchen';
+    const rejectReason = knownRoles.includes(actorRoleOrReason) ? "" : actorRoleOrReason;
+
+    const apiStatus = newStatus === 'Accepted' ? 'Preparing' : newStatus === 'Pending' ? 'Placed' : newStatus;
     setOrders(prev => prev.map(ord => ord.id === orderId ? {
       ...ord,
-      status: newStatus,
+      status: apiStatus === 'Placed' ? 'Placed' : newStatus,
+      paymentStatus: (apiStatus === 'Completed' && actorRole !== 'Customer') ? 'Paid' : ord.paymentStatus,
       rejectReason: rejectReason || ord.rejectReason
     } : ord));
 
-    if (newStatus === 'Ready to Serve') {
+    if (['Placed', 'Preparing', 'On Hold', 'Delayed', 'Ready', 'Served', 'Completed'].includes(apiStatus)) {
+      const res = await apiClient.post(
+        `/orders/${encodeURIComponent(orderId)}/status/`,
+        { status: apiStatus, actorRole },
+        { 'X-Portal-Role': actorRole }
+      );
+      if (res?.ok && res.data?.order) {
+        setOrders(prev => prev.map(ord => ord.id === orderId ? res.data.order : ord));
+        if (apiStatus === 'Ready') {
+          addNotification("Order Ready!", `Dishes for Order #${orderId} are ready at the pass!`);
+        } else if (apiStatus === 'Completed') {
+          const completedTable = res.data.order.tableNumber || orders.find((o) => o.id === orderId)?.tableNumber;
+          if (completedTable) {
+            writeTableStatusOverride(completedTable, 'Cleaning');
+            updateTableStatus(completedTable, 'Cleaning');
+          }
+          refreshBookings();
+          refreshPayments();
+          broadcastRealtimeSync('all');
+        } else {
+          broadcastRealtimeSync('orders');
+        }
+        return { ok: true, order: res.data.order };
+      }
+      if (res && !res.fallback && res.ok === false) {
+        refreshOrders();
+        return { ok: false, status: res.status, error: res.error };
+      }
+    }
+
+    if (newStatus === 'Ready' || newStatus === 'Ready to Serve') {
       addNotification("Order Ready!", `Dishes for Order #${orderId} are ready at the pass!`);
     }
+    return { ok: true };
+  };
+
+  const cancelOrderItem = async (orderId, itemId, reason, actorRole = 'Kitchen') => {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      return { ok: false, error: 'Cancellation reason is required.' };
+    }
+    const res = await apiClient.post(
+      `/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/cancel/`,
+      { reason: cleanReason, actorRole },
+      { 'X-Portal-Role': actorRole }
+    );
+    if (res?.ok && res.data?.order) {
+      const updatedOrder = res.data.order;
+      setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)));
+      broadcastRealtimeSync('orders');
+      return { ok: true, order: updatedOrder };
+    }
+    return {
+      ok: false,
+      status: res?.status,
+      error: res?.error || 'Could not cancel dish. Please try again.'
+    };
+  };
+
+  const validateTableQR = async (tableNumber, qrCode = '') => {
+    return apiClient.post('/qr/validate/', { tableNumber, qrCode }, { 'X-Portal-Role': 'Customer' });
+  };
+
+  const updateOrderNote = async (orderId, customerNote, { tableNumber = '', reservationId = '' } = {}) => {
+    const cleanNote = String(customerNote || '').trim();
+    if (!cleanNote) return { ok: false, error: 'Note text is required.' };
+    setOrders((prev) =>
+      prev.map((ord) => {
+        const matchesId = orderId && ord.id === orderId;
+        const matchesRes = reservationId && ord.reservationId === reservationId;
+        const matchesTable = tableNumber && ord.tableNumber === tableNumber;
+        if (matchesId || matchesRes || matchesTable) {
+          return { ...ord, customerNote: cleanNote };
+        }
+        return ord;
+      })
+    );
+    const res = await apiClient.post(
+      `/orders/${encodeURIComponent(orderId || 'by-table')}/note/`,
+      { customerNote: cleanNote, tableNumber, reservationId },
+      { 'X-Portal-Role': 'Customer' }
+    );
+    if (res?.ok && Array.isArray(res.data?.orders)) {
+      refreshOrders();
+      broadcastRealtimeSync('orders');
+      return { ok: true, orders: res.data.orders };
+    }
+    return res;
+  };
+
+  const submitOrderPayment = async (paymentPayload) => {
+    const idemKey = paymentPayload.idempotencyKey || `pay-${paymentPayload.transactionId || Date.now()}`;
+    const res = await apiClient.post(
+      '/payments/',
+      { ...paymentPayload, idempotencyKey: idemKey },
+      {
+        'X-Portal-Role': paymentPayload.actorRole || 'Customer',
+        'X-Idempotency-Key': idemKey
+      }
+    );
+    if (res?.ok && res.data?.payment) {
+      setPayments(prev => [res.data.payment, ...prev]);
+      setOrders(prev => prev.map(o => {
+        const matchesOrder = paymentPayload.orderId && String(o.id) === String(paymentPayload.orderId);
+        const matchesTable = !paymentPayload.orderId && paymentPayload.tableNumber &&
+          String(o.tableNumber || '').replace(/^Table\s*/i, '').trim() === String(paymentPayload.tableNumber).replace(/^Table\s*/i, '').trim() &&
+          String(o.paymentStatus || '').toLowerCase() !== 'paid';
+        return (matchesOrder || matchesTable)
+          ? { ...o, status: 'Completed', paymentStatus: 'Paid', paymentMethod: paymentPayload.method || o.paymentMethod }
+          : o;
+      }));
+      if (paymentPayload.tableNumber) {
+        writeTableStatusOverride(paymentPayload.tableNumber, 'Cleaning');
+        updateTableStatus(paymentPayload.tableNumber, 'Cleaning');
+      }
+      refreshOrders();
+      refreshBookings();
+      broadcastRealtimeSync('all');
+      return { ok: true, payment: res.data.payment };
+    }
+    return res;
   };
 
   const deleteOrder = (orderId) => {
@@ -377,12 +855,17 @@ export const AppProvider = ({ children }) => {
     const formattedItems = newItems.map(item => ({
       id: item.id,
       name: item.name,
+      category: item.category || "",
       price: item.price,
       qty: item.qty || 1,
+      veg: item.veg !== false,
+      customization: item.customization || item.customizations || "",
       notes: item.notes || "",
-      customizations: item.customizations || ""
+      customizations: item.customizations || item.customization || ""
     }));
 
+    const totalAmount = formattedItems.reduce((sum, it) => sum + ((Number(it.price) || 0) * (Number(it.qty) || 1)), 0);
+    const matchedTableNumber = (Array.isArray(orders) ? orders.find(o => o.id === orderId)?.tableNumber : "") || "";
     setOrders(prev => {
       const targetOrder = prev.find(o => o.id === orderId);
       if (!targetOrder) return prev;
@@ -410,31 +893,171 @@ export const AppProvider = ({ children }) => {
         }));
       }
 
-      return prev.map(ord => ord.id === orderId ? { ...ord, items: formattedItems } : ord);
+      return prev.map(ord => ord.id === orderId ? { ...ord, items: formattedItems, totalAmount } : ord);
+    });
+
+    apiClient.patch(
+      `/orders/${orderId}/`,
+      {
+        items: formattedItems,
+        totalAmount,
+        ...(matchedTableNumber ? { tableNumber: matchedTableNumber } : {})
+      },
+      { 'X-Portal-Role': 'Customer' }
+    ).then((res) => {
+      if (res?.ok && res.data?.order) {
+        setOrders(prev => prev.map(o => o.id === orderId ? res.data.order : o));
+        broadcastRealtimeSync('orders');
+      }
     });
   };
 
-  // RESERVATION BOOKINGS
-  const addBooking = (bookingData) => {
-    const id = generateBookingId();
-    const qrCode = `${id}-QR-${bookingData.customerName.replace(/\s+/g, '').toUpperCase()}`;
+  // RESERVATION BOOKINGS (Synced with Django + Neon PostgreSQL)
+  const addBooking = async (bookingData, { requirePersistence = false } = {}) => {
+    const id = bookingData.id || generateBookingId();
+    const qrCode = `${id}-QR-${String(bookingData.customerName || 'GUEST').replace(/\s+/g, '').toUpperCase()}`;
     const newBooking = {
       id,
+      bookingRef: bookingData.bookingRef || id,
       qrCode,
       createdAt: new Date().toISOString(),
-      status: "Confirmed",
-      advancePaid: 50.00,
-      tableNo: bookingData.tableNo || "Table Assigned upon Check-In",
+      status: bookingData.status || 'Confirmed',
+      paymentStatus: bookingData.paymentStatus || 'Paid',
+      advancePaid: bookingData.paidAmount ?? bookingData.bookingDepositAmount ?? bookingData.advancePaid ?? 0,
+      tableNo: bookingData.tableNo || bookingData.table || 'T01',
+      table: bookingData.table || bookingData.tableNo || 'T01',
+      createdByPortal: bookingData.createdByPortal || 'Customer',
       ...bookingData
     };
-    setBookings(prev => [newBooking, ...prev]);
-    addNotification("Reservation Received", `New reservation ${id} by ${bookingData.customerName}.`);
-    return newBooking;
+
+    const res = await apiClient.post('/reservations/', newBooking);
+    if (res?.status === 409) {
+      return { ok: false, status: 409, error: res.error || 'Table already booked for this slot.' };
+    }
+    if (res?.ok && res.data?.reservation) {
+      const savedBooking = res.data.reservation;
+      upsertBookingState(savedBooking);
+      const bookedTable = savedBooking.table || savedBooking.tableNo || newBooking.tableNo || newBooking.table;
+      const isStaffBooking = String(savedBooking.createdByPortal || newBooking.createdByPortal || 'Customer').trim().toLowerCase() !== 'customer';
+      if (bookedTable) {
+        if (isStaffBooking || String(savedBooking.status || '').toLowerCase() === 'confirmed') {
+          writeTableStatusOverride(bookedTable, 'Occupied');
+          updateTableStatus(bookedTable, 'Occupied');
+        } else {
+          writeTableStatusOverride(bookedTable, null);
+        }
+      }
+      addNotification('Reservation Confirmed', `Reservation ${savedBooking.bookingRef || id} saved for ${savedBooking.customerName}.`);
+      broadcastRealtimeSync('all');
+      return { ok: true, booking: savedBooking };
+    }
+    if (res?.ok === false) {
+      if (requirePersistence || !res.fallback) {
+        return { ok: false, status: res.status, error: res.error || 'Unable to save reservation.' };
+      }
+    }
+
+    // Existing staff tools retain their offline draft behavior; customer bookings can opt into fail-closed persistence.
+    upsertBookingState(newBooking);
+    const offlineTable = newBooking.table || newBooking.tableNo;
+    const isOfflineStaff = String(newBooking.createdByPortal || 'Customer').trim().toLowerCase() !== 'customer';
+    if (offlineTable && (isOfflineStaff || String(newBooking.status || '').toLowerCase() === 'confirmed')) {
+      writeTableStatusOverride(offlineTable, 'Occupied');
+      updateTableStatus(offlineTable, 'Occupied');
+    }
+    addNotification('Reservation Received', `New reservation ${id} by ${newBooking.customerName}.`);
+    broadcastRealtimeSync('all');
+    return { ok: true, booking: newBooking, offline: true };
   };
 
-  const cancelBooking = (bookingId, reason = "Cancelled by patron") => {
-    setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: "Cancelled", cancelReason: reason } : b));
-    addNotification("Booking Cancelled", `Reservation ${bookingId} has been cancelled.`);
+  const confirmBooking = async (bookingId, actorPortal = 'Staff') => {
+    const res = await apiClient.post(`/reservations/${encodeURIComponent(bookingId)}/confirm/`, { actorPortal });
+    if (res?.status === 409) {
+      return { ok: false, status: 409, error: res.error || 'Slot conflict prevents confirming.' };
+    }
+    if (res?.ok && res.data?.reservation) {
+      const confirmedRes = res.data.reservation;
+      upsertBookingState(confirmedRes);
+      const confirmedTable = confirmedRes.table || confirmedRes.tableNo;
+      if (confirmedTable) {
+        writeTableStatusOverride(confirmedTable, 'Occupied');
+        updateTableStatus(confirmedTable, 'Occupied');
+      }
+      addNotification('Booking Confirmed', `Reservation ${bookingId} confirmed.`);
+      broadcastRealtimeSync('all');
+      return { ok: true, booking: confirmedRes };
+    }
+    setBookings((prev) =>
+      prev.map((b) => (b.id === bookingId ? { ...b, status: 'Confirmed', qrStatus: 'Active' } : b))
+    );
+    addNotification('Booking Confirmed', `Reservation ${bookingId} confirmed.`);
+    return { ok: true };
+  };
+
+  const cancelBooking = async (bookingId, reason = 'Cancelled by patron', actorPortal = 'Customer') => {
+    const res = await apiClient.post(`/reservations/${encodeURIComponent(bookingId)}/cancel/`, {
+      reason,
+      actorPortal
+    });
+    if (res?.ok && res.data?.reservation) {
+      upsertBookingState(res.data.reservation);
+      addNotification('Booking Cancelled', `Reservation ${bookingId} has been cancelled.`);
+      broadcastRealtimeSync('bookings');
+      return { ok: true, booking: res.data.reservation };
+    }
+    setBookings((prev) =>
+      prev.map((b) =>
+        b.id === bookingId
+          ? { ...b, status: 'Cancelled', qrStatus: 'Cancelled', cancelReason: reason }
+          : b
+      )
+    );
+    addNotification('Booking Cancelled', `Reservation ${bookingId} has been cancelled.`);
+    return { ok: true };
+  };
+
+  const rescheduleBooking = async (bookingId, patch, actorPortal = 'Staff', { requirePersistence = false } = {}) => {
+    const res = await apiClient.post(`/reservations/${encodeURIComponent(bookingId)}/reschedule/`, {
+      ...patch,
+      actorPortal
+    });
+    if (res?.status === 409) {
+      return { ok: false, status: 409, error: res.error || 'Selected table and time slot is already booked.' };
+    }
+    if (res?.ok && res.data?.reservation) {
+      upsertBookingState(res.data.reservation);
+      addNotification('Reservation Rescheduled', `Reservation ${bookingId} updated.`);
+      broadcastRealtimeSync('bookings');
+      return { ok: true, booking: res.data.reservation };
+    }
+    if (res?.ok === false) {
+      if (requirePersistence || !res.fallback) {
+        return { ok: false, status: res.status, error: res.error || 'Unable to reschedule reservation.' };
+      }
+    }
+    setBookings((prev) =>
+      prev.map((b) =>
+        b.id === bookingId ? { ...b, ...patch, status: patch.status || 'Rescheduled', rescheduledBy: actorPortal } : b
+      )
+    );
+    return { ok: true };
+  };
+
+  const updateBooking = async (bookingId, patch, actorPortal = 'Staff') => {
+    const res = await apiClient.patch(`/reservations/${encodeURIComponent(bookingId)}/`, {
+      ...patch,
+      actorPortal
+    });
+    if (res?.status === 409) {
+      return { ok: false, status: 409, error: res.error || 'Selected table and time slot is already booked.' };
+    }
+    if (res?.ok && res.data?.reservation) {
+      upsertBookingState(res.data.reservation);
+      broadcastRealtimeSync('bookings');
+      return { ok: true, booking: res.data.reservation };
+    }
+    setBookings((prev) => prev.map((b) => (b.id === bookingId ? { ...b, ...patch } : b)));
+    return { ok: true };
   };
 
   // WAITING LIST
@@ -538,14 +1161,25 @@ export const AppProvider = ({ children }) => {
     // Bookings
     bookings,
     addBooking,
+    confirmBooking,
     cancelBooking,
+    rescheduleBooking,
+    updateBooking,
+    refreshBookings,
 
-    // Orders
+    // Orders & Payments
     orders,
+    payments,
     placeOrder,
+    submitWaiterOrder,
     updateOrderItems,
     updateOrderStatus,
+    cancelOrderItem,
+    updateOrderNote,
     deleteOrder,
+    refreshOrders,
+    submitOrderPayment,
+    validateTableQR,
 
     // Menu
     menuItems,

@@ -3,6 +3,7 @@ export const QR_VERIFIED_KEY = 'lunar_qr_verified';
 export const QR_SELECTED_DISHES_KEY = 'lunar_qr_selected_dishes';
 export const QR_ORDER_ID_KEY = 'lunar_qr_order_id';
 export const QR_PAYMENT_RECEIPT_KEY = 'lunar_qr_payment_receipt';
+export const DEACTIVATED_QR_KEY = 'lunar_deactivated_qr_bookings_v1';
 
 export const normalizeTableCode = (val) => {
   if (!val) return '';
@@ -87,5 +88,31 @@ export const clearAllOrderFlowStorage = () => {
       }
     });
   } catch {}
+};
+
+export const markQrBookingDeactivated = ({ bookingId, tableNo } = {}) => {
+  try {
+    const cleanId = bookingId ? String(bookingId).trim() : '';
+    const cleanTable = normalizeTableCode(tableNo);
+    const raw = localStorage.getItem(DEACTIVATED_QR_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const next = Array.isArray(list) ? [...list] : [];
+    if (cleanId && !next.some((entry) => entry?.bookingId === cleanId)) {
+      next.push({ bookingId: cleanId, tableNo: cleanTable, deactivatedAt: new Date().toISOString() });
+    }
+    localStorage.setItem(DEACTIVATED_QR_KEY, JSON.stringify(next.slice(-100)));
+    window.dispatchEvent(new CustomEvent('lunar-qr-deactivated', { detail: { bookingId: cleanId, tableNo: cleanTable } }));
+  } catch {}
+};
+
+export const isQrBookingDeactivated = (bookingId) => {
+  if (!bookingId) return false;
+  try {
+    const raw = localStorage.getItem(DEACTIVATED_QR_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) && list.some((entry) => entry?.bookingId === String(bookingId).trim());
+  } catch {
+    return false;
+  }
 };
 

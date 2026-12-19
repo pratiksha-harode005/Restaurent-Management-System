@@ -1,6 +1,19 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../../store/store';
+import { getStaff } from '../../api/staff';
+import { formatCurrency } from '../../utils/helpers';
+import { computeRemainingSeconds, readOrderTimerState, saveOrderTimerState } from '../../utils/kitchenTimerStorage';
+import { computeOrderWaitingPriority, usePriorityNowTick } from '../../utils/orderPriority';
+import { LiveClockPill, PortalNotificationBell } from '../../components/common/PortalTopbarWidgets';
+import { INITIAL_INVENTORY_ITEMS as MANAGER_INITIAL_INVENTORY_ITEMS } from '../manager/tabs/ManagerStockIssuesTab';
+const formatRupee = (amount) =>
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  }).format(Math.round(Number(amount) || 0));
 import { jsPDF } from 'jspdf';
 import {
   Home,
@@ -1420,7 +1433,8 @@ export const KitchenPortal = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // Central App Store
-  const { currentUser, updateOrderStatus } = useAppStore();
+  const { currentUser, orders: storeOrders = [], bookings = [], updateOrderStatus, cancelOrderItem, logout } = useAppStore();
+  const priorityNowTick = usePriorityNowTick(5000);
 
   // Search filter for Live Orders table (Dashboard)
   const [searchQuery, setSearchQuery] = useState('');
@@ -1496,23 +1510,100 @@ export const KitchenPortal = () => {
 
   // KDS Orders state (Live Orders KDS tab matching Image 1)
   const [kdsOrders, setKdsOrders] = useState(INITIAL_KDS_ORDERS);
+
+  // Sync live backend orders from Neon DB into KDS & Dashboard Live Orders
+  useEffect(() => {
+    if (!Array.isArray(storeOrders) || storeOrders.length === 0) return;
+    const formatOrdTime = (iso) => {
+      if (!iso) return 'Just now';
+      try {
+        return new Date(iso).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      } catch {
+        return 'Just now';
+      }
+    };
+    const mapped = storeOrders.map((ord) => {
+      const itemsArr = Array.isArray(ord.items) ? ord.items : [];
+      const dishCount = itemsArr.reduce((sum, it) => sum + (Number(it.qty) || 1), 0);
+      const rawStatus = ord.status || 'Placed';
+      const kdsStatus = rawStatus === 'Placed' ? 'Pending' : rawStatus;
+      return {
+        id: ord.id,
+        userId: ord.userId,
+        customerEmail: ord.customerEmail,
+        reservationId: ord.reservationId,
+        createdAt: ord.createdAt,
+        updatedAt: ord.updatedAt,
+        time: formatOrdTime(ord.createdAt),
+        tableNo: ord.tableNumber || 'T01',
+        customer: ord.customerName || ord.placedBy || 'Customer',
+        source: String(ord.placedBy || '').toLowerCase().includes('waiter') ? 'Waiter POS' : 'Customer App',
+        dishCount,
+        status: kdsStatus,
+        customerStatus: rawStatus,
+        priority: computeOrderWaitingPriority(ord, Date.now(), bookings, storeOrders),
+        station: ord.station || 'Main Course',
+        timer: '00:05:00',
+        totalAmount: Number(ord.totalAmount) || 0,
+        orderCustomization: ord.orderCustomization || '',
+        customerNote: ord.customerNote || '',
+        items: itemsArr.map((it) => ({
+          id: it.id,
+          name: it.name,
+          qty: Number(it.qty) || 1,
+          price: Number(it.price) || 0,
+          customization: it.customization || it.customizations || '',
+          notes: it.notes || '',
+          status: it.status || 'Active',
+          cancelReason: it.cancelReason || '',
+          station: ord.station || 'Main Course',
+        })),
+      };
+    });
+    const liveIds = new Set(mapped.map((m) => m.id));
+    setKdsOrders([...mapped, ...INITIAL_KDS_ORDERS.filter((m) => !liveIds.has(m.id))]);
+    setLiveOrders([...mapped, ...INITIAL_LIVE_ORDERS.filter((m) => !liveIds.has(m.id))]);
+    setSelectedKdsOrder((prev) => {
+      if (!prev) return null;
+      const updated = mapped.find((m) => m.id === prev.id);
+      return updated ? { ...prev, ...updated } : prev;
+    });
+  }, [storeOrders]);
   const [selectedKdsOrder, setSelectedKdsOrder] = useState(null); // Modal state - initially null, opens when View is clicked
   const [kdsFilter, setKdsFilter] = useState('All');
   const [kdsSearch, setKdsSearch] = useState('');
   const [kdsPerPage, setKdsPerPage] = useState(10);
   const [kdsCurrentPage, setKdsCurrentPage] = useState(1);
   const [kdsTimerSeconds, setKdsTimerSeconds] = useState(1800); // 30 minutes default (1800 seconds)
-  const [isTimerRunning, setIsTimerRunning] = useState(true);
+  const [isTimerRunning, setIsTimerRunning] = useState(false);
+
+  const syncKitchenTimerToStorage = (orderId, isRunning, secondsLeft) => {
+    saveOrderTimerState(
+      orderId,
+      isRunning,
+      typeof secondsLeft === 'number' ? secondsLeft : kdsTimerSeconds
+    );
+  };
   const [isEditingTimer, setIsEditingTimer] = useState(false);
   const [customTimerMinutes, setCustomTimerMinutes] = useState('30');
 
   // Admin Manual Order Cancellation & Hold State
   const [cancelModalOrder, setCancelModalOrder] = useState(null);
+  const [cancelModalDish, setCancelModalDish] = useState(null);
   const [cancelReasonPreset, setCancelReasonPreset] = useState('Customer Request');
   const [cancelReasonCustom, setCancelReasonCustom] = useState('');
   const [cancelManagerNotification, setCancelManagerNotification] = useState(true);
   const [cancelValidationError, setCancelValidationError] = useState('');
   const [cancelSuccessToast, setCancelSuccessToast] = useState(null);
+
+  useEffect(() => {
+    if (!cancelModalOrder && !selectedKdsOrder) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [cancelModalOrder, selectedKdsOrder]);
 
   // Kitchen Performance State (Dynamic Actions)
   const [completedOrdersCount, setCompletedOrdersCount] = useState(102);
@@ -1557,7 +1648,7 @@ export const KitchenPortal = () => {
         } : o));
 
         if (updateOrderStatus) {
-          updateOrderStatus(selectedKdsOrder.id, 'Delayed');
+          updateOrderStatus(selectedKdsOrder.id, 'Delayed', 'Kitchen');
         }
       }
     } else if (kdsTimerSeconds > 0 && selectedKdsOrder && selectedKdsOrder.status === 'Delayed') {
@@ -1579,24 +1670,28 @@ export const KitchenPortal = () => {
   };
 
   const handleKdsAccept = (orderId) => {
+    setIsTimerRunning(true);
+    syncKitchenTimerToStorage(orderId, true, kdsTimerSeconds);
     setKdsOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'Accepted', customerStatus: 'Preparing' } : o));
     setLiveOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'Accepted', customerStatus: 'Preparing' } : o));
     if (selectedKdsOrder?.id === orderId) {
       setSelectedKdsOrder(prev => prev ? { ...prev, status: 'Accepted', customerStatus: 'Preparing' } : null);
     }
     if (updateOrderStatus) {
-      updateOrderStatus(orderId, 'Accepted');
+      updateOrderStatus(orderId, 'Preparing', 'Kitchen');
     }
   };
 
   const handleKdsMarkReady = (orderId) => {
     setIsTimerRunning(false);
+    syncKitchenTimerToStorage(orderId, false, kdsTimerSeconds);
     setKdsOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'Ready', customerStatus: 'Ready' } : o));
+    setLiveOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'Ready', customerStatus: 'Ready' } : o));
     if (selectedKdsOrder?.id === orderId) {
       setSelectedKdsOrder(prev => ({ ...prev, status: 'Ready', customerStatus: 'Ready' }));
     }
     if (updateOrderStatus) {
-      updateOrderStatus(orderId, 'Ready');
+      updateOrderStatus(orderId, 'Ready', 'Kitchen');
     }
   };
 
@@ -1631,13 +1726,23 @@ export const KitchenPortal = () => {
   // Admin Manual Order Cancellation Handler (Mandatory reason & Manager Notification)
   const handleInitiateCancel = (order) => {
     setCancelModalOrder(order);
+    setCancelModalDish(null);
     setCancelReasonPreset('Customer Request');
     setCancelReasonCustom('');
     setCancelManagerNotification(true);
     setCancelValidationError('');
   };
 
-  const handleConfirmCancel = () => {
+  const handleInitiateCancelDish = (order, dish) => {
+    setCancelModalOrder(order);
+    setCancelModalDish(dish);
+    setCancelReasonPreset('Out of Ingredients');
+    setCancelReasonCustom('');
+    setCancelManagerNotification(true);
+    setCancelValidationError('');
+  };
+
+  const handleConfirmCancel = async () => {
     if (!cancelReasonPreset && !cancelReasonCustom.trim()) {
       setCancelValidationError('Cancellation reason is mandatory. Please select or enter a reason.');
       return;
@@ -1648,6 +1753,48 @@ export const KitchenPortal = () => {
       : cancelReasonPreset;
 
     const orderId = cancelModalOrder.id;
+
+    if (cancelModalDish) {
+      if (cancelOrderItem && cancelModalDish.id) {
+        const res = await cancelOrderItem(orderId, cancelModalDish.id, finalReason, 'Kitchen');
+        if (res && !res.ok) {
+          setCancelValidationError(res.error || 'Could not cancel this dish. Please try again.');
+          return;
+        }
+      }
+
+      const patchOrderItems = (ord) => {
+        if (ord.id !== orderId) return ord;
+        const nextItems = (ord.items || []).map((it) =>
+          (cancelModalDish.id ? it.id === cancelModalDish.id : it.name === cancelModalDish.name)
+            ? { ...it, status: 'Cancelled', cancelReason: finalReason }
+            : it
+        );
+        const nextTotal = nextItems
+          .filter((it) => it.status !== 'Cancelled')
+          .reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
+        return { ...ord, items: nextItems, totalAmount: nextTotal };
+      };
+
+      setKdsOrders((prev) => prev.map(patchOrderItems));
+      setLiveOrders((prev) => prev.map(patchOrderItems));
+      if (selectedKdsOrder?.id === orderId) {
+        setSelectedKdsOrder((prev) => (prev ? patchOrderItems(prev) : null));
+      }
+
+      if (cancelManagerNotification) {
+        setCancelSuccessToast({
+          orderId: `${orderId} (${cancelModalDish.name})`,
+          reason: finalReason,
+          manager: 'Kuruva Mahesh'
+        });
+        setTimeout(() => setCancelSuccessToast(null), 5000);
+      }
+
+      setCancelModalDish(null);
+      setCancelModalOrder(null);
+      return;
+    }
 
     // Update in KDS orders
     setKdsOrders(prev => prev.map(o => o.id === orderId ? {
@@ -1728,8 +1875,10 @@ export const KitchenPortal = () => {
 
     if (nextStatus === 'On Hold') {
       setIsTimerRunning(false);
+      syncKitchenTimerToStorage(orderId, false, kdsTimerSeconds);
     } else {
       setIsTimerRunning(true);
+      syncKitchenTimerToStorage(orderId, true, kdsTimerSeconds);
     }
 
     if (updateOrderStatus) {
@@ -1790,20 +1939,27 @@ export const KitchenPortal = () => {
 
   const kdsFilterTabs = [
     { id: 'All', label: 'All Orders', count: kdsStatusCounts.All, icon: LayoutGrid },
-    { id: 'Pending', label: 'Pending', count: kdsStatusCounts.Pending, icon: Clock },
     { id: 'Accepted', label: 'Accepted', count: kdsStatusCounts.Accepted, icon: CheckCircle2 },
     { id: 'Preparing', label: 'Preparing', count: kdsStatusCounts.Preparing, icon: Flame },
     { id: 'Ready', label: 'Ready', count: kdsStatusCounts.Ready, icon: CheckCircle2 },
+    { id: 'Served', label: 'Served', count: kdsStatusCounts.Served || 0, icon: CheckCircle2 },
     { id: 'On Hold', label: 'On Hold', count: kdsStatusCounts['On Hold'] || 0, icon: PauseCircle },
     { id: 'Cancelled', label: 'Cancelled', count: kdsStatusCounts.Cancelled || 0, icon: XCircle },
-    { id: 'Completed', label: 'Completed', count: (kdsStatusCounts.Completed || 0) + (kdsStatusCounts.Served || 0), icon: CheckCircle2 }
+    { id: 'Completed', label: 'Completed', count: kdsStatusCounts.Completed || 0, icon: CheckCircle2 }
   ];
+
+  const [kdsStationFilter, setKdsStationFilter] = useState('All Stations');
 
   const allFilteredKdsOrders = useMemo(() => {
     return kdsOrders.filter(ord => {
       const matchesStatus = kdsFilter === 'All'
-        || ord.status === kdsFilter
-        || (kdsFilter === 'Completed' && (ord.status === 'Completed' || ord.status === 'Served'));
+        || ord.status === kdsFilter;
+      const ordStation = (ord.station || '').toLowerCase();
+      const matchesStation =
+        kdsStationFilter === 'All Stations' ||
+        (kdsStationFilter === 'Pasta & Sauté'
+          ? ordStation.includes('pasta') || ordStation.includes('sauté') || ordStation.includes('saute')
+          : ordStation === kdsStationFilter.toLowerCase());
       const q = kdsSearch.toLowerCase().trim();
       const matchesSearch = !q || (
         ord.id.toLowerCase().includes(q) ||
@@ -1811,9 +1967,9 @@ export const KitchenPortal = () => {
         (ord.customer && ord.customer.toLowerCase().includes(q)) ||
         (ord.items && ord.items.some(it => it.name.toLowerCase().includes(q)))
       );
-      return matchesStatus && matchesSearch;
+      return matchesStatus && matchesStation && matchesSearch;
     });
-  }, [kdsOrders, kdsFilter, kdsSearch]);
+  }, [kdsOrders, kdsFilter, kdsStationFilter, kdsSearch]);
 
   const totalKdsOrders = allFilteredKdsOrders.length;
   const totalKdsPages = Math.max(1, Math.ceil(totalKdsOrders / kdsPerPage));
@@ -2089,7 +2245,7 @@ export const KitchenPortal = () => {
   const handleRaiseStockSubmit = (e) => {
     if (e) e.preventDefault();
     const newReq = {
-      id: `REQ-${String(stockRequests.length + 1).padStart(2, '0')}`,
+      id: `REQ-${Date.now().toString().slice(-5)}`,
       ingredient: raiseStockForm.ingredient || 'Custom Ingredient',
       requiredQty: `${raiseStockForm.requiredQty || '5.0'} ${raiseStockForm.unit || 'Kg'}`,
       currentStock: `${raiseStockForm.currentStock || '0.0'} ${raiseStockForm.unit || 'Kg'}`,
@@ -2101,6 +2257,14 @@ export const KitchenPortal = () => {
       notes: raiseStockForm.notes || 'Requisition dispatched directly to Manager & Admin.'
     };
     setStockRequests(prev => [newReq, ...prev]);
+    try {
+      const existing = JSON.parse(localStorage.getItem('lunar_manager_stock_issues_v2') || '[]');
+      const next = [newReq, ...(Array.isArray(existing) ? existing : [])];
+      localStorage.setItem('lunar_manager_stock_issues_v2', JSON.stringify(next));
+      window.dispatchEvent(new Event('lunar-kitchen-stock-requests-updated'));
+    } catch {
+      // ignore storage errors
+    }
     setRaiseStockModalOpen(false);
     setRaiseStockDropdownOpen(false);
     setCancelModalOrder(null);
@@ -2110,6 +2274,33 @@ export const KitchenPortal = () => {
       setStockSuccessAlert(null);
     }, 5000);
   };
+
+  useEffect(() => {
+    const syncRequestStatuses = () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem('lunar_manager_stock_issues_v2') || '[]');
+        if (!Array.isArray(saved) || !saved.length) return;
+        const byId = new Map(saved.map((r) => [r.id, r.status]));
+        setStockRequests((prev) =>
+          prev.map((req) => {
+            const nextStatus = byId.get(req.id);
+            return nextStatus && nextStatus !== req.status ? { ...req, status: nextStatus } : req;
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'lunar_manager_stock_issues_v2') syncRequestStatuses();
+    };
+    window.addEventListener('lunar-manager-stock-requests-updated', syncRequestStatuses);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-manager-stock-requests-updated', syncRequestStatuses);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   // Ingredient Details & Stock Edit Form State
   const [ingredientEditForm, setIngredientEditForm] = useState({
@@ -2194,21 +2385,117 @@ export const KitchenPortal = () => {
     if (e) e.preventDefault();
     setQualityIssuesCount(prev => prev + 1);
 
-    const newReq = {
-      id: `REQ-${String(stockRequests.length + 1).padStart(2, '0')}`,
-      ingredient: reportForm.ingredientName || 'Custom Ingredient',
-      requiredQty: reportForm.requiredQty ? `${reportForm.requiredQty} Kg` : '5.0 Kg',
-      currentStock: reportForm.availableQty ? `${reportForm.availableQty} Kg` : '0.0 Kg',
-      priority: reportForm.issueType === 'Shortage / Missing' ? 'Urgent' : 'High',
-      requestedBy: 'Chef Mahesh',
-      status: 'Pending',
-      time: 'Just now',
-      department: 'Main Kitchen Station',
-      notes: reportForm.description || 'Stock request raised via kitchen portal.'
+    const ingName = reportForm.ingredientName || 'Custom Ingredient';
+    const existingMatch = inventoryItems.find(
+      (item) => String(item.name || '').trim().toLowerCase() === String(ingName).trim().toLowerCase()
+    );
+    const nowIso = new Date().toISOString();
+    const newOverviewItem = {
+      id: `ING-${Date.now().toString().slice(-4)}`,
+      name: ingName,
+      category: existingMatch?.category || 'Other',
+      availableQty: Number.isFinite(parseFloat(reportForm.availableQty)) ? parseFloat(reportForm.availableQty) : 0,
+      minStock: Number.isFinite(parseFloat(reportForm.requiredQty)) ? parseFloat(reportForm.requiredQty) : 0,
+      unit: existingMatch?.unit || 'Kg',
+      location: existingMatch?.location || 'Walk-in Cooler Shelf A',
+      station: existingMatch?.station || 'Main Course',
+      createdAt: nowIso,
+      reportedIssue: {
+        id: `ISS-${Date.now().toString().slice(-5)}`,
+        issueType: reportForm.issueType || 'Other',
+        ingredient: ingName,
+        currentStock: reportForm.availableQty ? `${reportForm.availableQty} ${existingMatch?.unit || 'Kg'}` : '0 Kg',
+        requiredQty: reportForm.requiredQty ? `${reportForm.requiredQty} ${existingMatch?.unit || 'Kg'}` : '0 Kg',
+        notes: reportForm.description || '—',
+        image: reportForm.image || '',
+        status: 'Pending',
+        createdAt: nowIso,
+      },
     };
-    setStockRequests(prev => [newReq, ...prev]);
+    setInventoryItems(prev => [newOverviewItem, ...prev]);
+    setStockCurrentPage(1);
+    const saveToStorage = (issueObj, rowObj) => {
+      const existingIssues = JSON.parse(localStorage.getItem('lunar_kitchen_reported_issues_v1') || '[]');
+      const nextIssues = [issueObj, ...(Array.isArray(existingIssues) ? existingIssues : [])];
+      localStorage.setItem('lunar_kitchen_reported_issues_v1', JSON.stringify(nextIssues));
+
+      const rawStockStr = localStorage.getItem('lunar_manager_stock_items_v2');
+      const managerStockRaw = rawStockStr ? JSON.parse(rawStockStr) : MANAGER_INITIAL_INVENTORY_ITEMS;
+      if (Array.isArray(managerStockRaw)) {
+        localStorage.setItem('lunar_manager_stock_items_v2', JSON.stringify([rowObj, ...managerStockRaw]));
+      }
+    };
+    const managerRow = {
+      id: newOverviewItem.id,
+      name: newOverviewItem.name,
+      category: newOverviewItem.category,
+      availableQty: newOverviewItem.availableQty,
+      minStock: newOverviewItem.minStock,
+      unit: newOverviewItem.unit,
+      issueType: newOverviewItem.reportedIssue.issueType || 'Other',
+      issueStatus: 'Pending',
+      createdAt: nowIso,
+      description: newOverviewItem.reportedIssue.notes,
+      image: newOverviewItem.reportedIssue.image,
+      reportedIssueId: newOverviewItem.reportedIssue.id,
+    };
+    try {
+      saveToStorage(newOverviewItem.reportedIssue, managerRow);
+      window.dispatchEvent(new Event('lunar-kitchen-stock-issues-updated'));
+      window.dispatchEvent(new CustomEvent('lunar-manager-stock-updated'));
+    } catch {
+      try {
+        // Fallback if large base64 image exceeds localStorage quota
+        saveToStorage(
+          { ...newOverviewItem.reportedIssue, image: '' },
+          { ...managerRow, image: '' }
+        );
+        window.dispatchEvent(new Event('lunar-kitchen-stock-issues-updated'));
+        window.dispatchEvent(new CustomEvent('lunar-manager-stock-updated'));
+      } catch {
+        // ignore storage errors
+      }
+    }
     setReportModalOpen(false);
   };
+
+  useEffect(() => {
+    const syncResolvedStatus = () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem('lunar_kitchen_reported_issues_v1') || '[]');
+        if (!Array.isArray(saved) || !saved.length) return;
+        const statusById = new Map(saved.map((iss) => [iss.id, iss.status]));
+        const statusByName = new Map(saved.map((iss) => [String(iss.ingredient || '').trim().toLowerCase(), iss.status]));
+        setInventoryItems((prev) =>
+          prev.map((item) => {
+            if (!item.reportedIssue) return item;
+            const nextStatus = statusById.get(item.reportedIssue.id) || statusByName.get(String(item.name || '').trim().toLowerCase());
+            return nextStatus && nextStatus !== item.reportedIssue.status
+              ? { ...item, reportedIssue: { ...item.reportedIssue, status: nextStatus } }
+              : item;
+          })
+        );
+        setSelectedIngredientView((prev) => {
+          if (!prev?.reportedIssue) return prev;
+          const nextStatus = statusById.get(prev.reportedIssue.id) || statusByName.get(String(prev.name || '').trim().toLowerCase());
+          return nextStatus && nextStatus !== prev.reportedIssue.status
+            ? { ...prev, reportedIssue: { ...prev.reportedIssue, status: nextStatus } }
+            : prev;
+        });
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'lunar_kitchen_reported_issues_v1') syncResolvedStatus();
+    };
+    window.addEventListener('lunar-manager-stock-resolved', syncResolvedStatus);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('lunar-manager-stock-resolved', syncResolvedStatus);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const stockStats = useMemo(() => {
     const totalRequests = stockRequests.length;
@@ -2235,6 +2522,16 @@ export const KitchenPortal = () => {
     });
   }, [inventoryItems, stockSearchQuery]);
 
+  const uniqueInventoryOptions = useMemo(() => {
+    const seen = new Set();
+    return inventoryItems.filter((item) => {
+      const key = String(item?.name || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [inventoryItems]);
+
   const totalStockPages = Math.ceil(filteredStockItems.length / stockItemsPerPage) || 1;
   const currentStockItems = useMemo(() => {
     const start = (stockCurrentPage - 1) * stockItemsPerPage;
@@ -2257,48 +2554,43 @@ export const KitchenPortal = () => {
 
   // Dynamic Dashboard Stats based on applied date range (Request 3: Dashboard data changes date-wise)
   const dashboardStats = useMemo(() => {
-    // If a different date or range is selected, calculate deterministic date-specific metrics
-    const hash = (str) => {
-      let h = 0;
-      for (let i = 0; i < str.length; i++) {
-        h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
-      }
-      return Math.abs(h);
-    };
-
-    const isDefaultDate = dateFilterApplied.startDate === '2026-11-24' && !dateFilterApplied.endDate;
-    if (isDefaultDate) {
-      return {
-        totalOrders: 124,
-        pendingOrders: 18,
-        preparingOrders: 32,
-        readyOrders: 26,
-        delayedOrders: 6,
-        cancelledOrders: 4,
-        completedCount: completedOrdersCount,
-        avgPrepTime: avgPrepTimeMinutes,
-        onTimeRate: onTimeRatePercent,
-        pendingPct: 26,
-        preparingPct: 39,
-        readyPct: 35
-      };
-    }
-
-    const key = `${dateFilterApplied.startDate}_${dateFilterApplied.endDate || ''}`;
-    const h = hash(key);
-    const total = 90 + (h % 60); // 90 to 149
-    const pending = 10 + (h % 15);
-    const preparing = 20 + ((h >> 2) % 20);
-    const ready = 20 + ((h >> 4) % 20);
-    const delayed = 2 + (h % 7);
-    const cancelled = 1 + (h % 5);
-    const completed = Math.max(30, total - pending - preparing);
-    const avgPrep = 7 + (h % 4);
-    const onTime = 91 + (h % 8);
-
-    const pendingP = Math.round((pending / total) * 100);
-    const preparingP = Math.round((preparing / total) * 100);
+    const total = kdsOrders.length;
+    const pending = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      const cs = String(o.customerStatus || '').toLowerCase();
+      return s === 'pending' || s === 'new' || cs === 'placed';
+    }).length;
+    const preparing = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      const cs = String(o.customerStatus || '').toLowerCase();
+      return s === 'preparing' || s === 'accepted' || cs === 'preparing';
+    }).length;
+    const ready = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      const cs = String(o.customerStatus || '').toLowerCase();
+      return s === 'ready' || s === 'completed' || cs === 'ready' || cs === 'completed';
+    }).length;
+    const delayed = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      const cs = String(o.customerStatus || '').toLowerCase();
+      return s === 'delayed' || s === 'on hold' || cs === 'delayed';
+    }).length;
+    const cancelled = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      const cs = String(o.customerStatus || '').toLowerCase();
+      return s === 'cancelled' || cs === 'cancelled';
+    }).length;
+    const trendTotal = Math.max(1, pending + preparing + ready);
+    const pendingP = Math.round((pending / trendTotal) * 100);
+    const preparingP = Math.round((preparing / trendTotal) * 100);
     const readyP = Math.max(0, 100 - pendingP - preparingP);
+    const onTime = total > 0 ? Math.max(0, Math.round(((total - delayed) / total) * 100)) : 100;
+    const activeStationsCount = new Set(
+      kdsOrders
+        .filter((o) => !['completed', 'cancelled'].includes(String(o.status || '').toLowerCase()))
+        .map((o) => o.station || 'Main Course')
+    ).size || 1;
+    const completedPct = total > 0 ? Math.min(100, Math.round((ready / total) * 100)) : 0;
 
     return {
       totalOrders: total,
@@ -2307,34 +2599,102 @@ export const KitchenPortal = () => {
       readyOrders: ready,
       delayedOrders: delayed,
       cancelledOrders: cancelled,
-      completedCount: completed,
-      avgPrepTime: avgPrep,
+      completedCount: ready,
+      completedPct,
+      activeStationsCount,
+      avgPrepTime: avgPrepTimeMinutes,
       onTimeRate: onTime,
       pendingPct: pendingP,
       preparingPct: preparingP,
       readyPct: readyP
     };
-  }, [dateFilterApplied, completedOrdersCount, avgPrepTimeMinutes, onTimeRatePercent]);
+  }, [kdsOrders, avgPrepTimeMinutes]);
+
+  useEffect(() => {
+    const openQualityIssues = inventoryItems.filter((i) => i.reportedIssue && i.reportedIssue.status !== 'Resolved');
+    const pendingReqs = stockRequests.filter((r) => r.status !== 'Resolved');
+    const delayedKds = kdsOrders.filter((o) => {
+      const s = String(o.status || '').toLowerCase();
+      return s === 'delayed' || s === 'on hold';
+    });
+    setKitchenAlerts((prev) =>
+      prev.map((alt) => {
+        if (alt.category === 'quality' || alt.id === 'alt-quality') {
+          const latest = openQualityIssues[0];
+          const qualityText = latest
+            ? `${latest.name} (${latest.reportedIssue.issueType})`
+            : 'All ingredient quality checks passed';
+          return {
+            ...alt,
+            item: qualityText,
+            detail: qualityText,
+            status: openQualityIssues.length > 0 ? 'Action Required' : 'Resolved (All Clear)',
+          };
+        }
+        if (alt.category === 'stock-request' || alt.id === 'alt-stock-request') {
+          const latestReq = stockRequests[0];
+          const reqText = latestReq
+            ? `${latestReq.ingredient} • ${latestReq.requiredQty} (${stockRequests.length} total)`
+            : 'No active stock requisitions';
+          return {
+            ...alt,
+            item: reqText,
+            detail: reqText,
+            status: stockRequests.length > 0 ? 'Action Required' : 'Resolved (All Clear)',
+          };
+        }
+        if (alt.category === 'pending-stock' || alt.id === 'alt-pending-stock') {
+          const latestPending = pendingReqs[0];
+          const pendingText = latestPending
+            ? `${latestPending.ingredient} (${pendingReqs.length} Pending Approval)`
+            : 'All Stock Requests Resolved';
+          return {
+            ...alt,
+            item: pendingText,
+            detail: pendingText,
+            status: pendingReqs.length === 0 ? 'Resolved (All Clear)' : 'Action Required',
+          };
+        }
+        if (alt.category === 'delay-order' || alt.id === 'alt-delay-order' || alt.category === 'delay') {
+          const firstDelayed = delayedKds[0];
+          const delayText = firstDelayed
+            ? `${firstDelayed.id} (Table ${firstDelayed.tableNo}) • ${delayedKds.length} Delayed`
+            : 'No delayed orders — all active orders on track';
+          return {
+            ...alt,
+            item: delayText,
+            detail: delayText,
+            status: delayedKds.length === 0 ? 'Resolved (On Time)' : 'Action Required',
+          };
+        }
+        return alt;
+      })
+    );
+  }, [kdsOrders, stockRequests, inventoryItems]);
 
   // Filtered Live Orders for Dashboard
   const filteredLiveOrders = useMemo(() => {
-    return liveOrders.filter(ord => {
+    return kdsOrders.filter(ord => {
       const q = searchQuery.toLowerCase().trim();
       if (!q) return true;
       return (
-        ord.id.toLowerCase().includes(q) ||
-        ord.tableNo.toLowerCase().includes(q) ||
-        ord.source.toLowerCase().includes(q) ||
-        ord.status.toLowerCase().includes(q) ||
+        String(ord.id || '').toLowerCase().includes(q) ||
+        String(ord.tableNo || '').toLowerCase().includes(q) ||
+        String(ord.source || '').toLowerCase().includes(q) ||
+        String(ord.status || '').toLowerCase().includes(q) ||
         (ord.station && ord.station.toLowerCase().includes(q)) ||
         (ord.waiter && ord.waiter.toLowerCase().includes(q))
       );
     });
-  }, [liveOrders, searchQuery]);
+  }, [kdsOrders, searchQuery]);
 
   // Handle Order Status Transition (Dashboard)
   const handleUpdateOrderStatus = (orderId, newStatus) => {
     setLiveOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: newStatus } : o));
+    setKdsOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: newStatus } : o));
+    if (updateOrderStatus) {
+      updateOrderStatus(orderId, newStatus);
+    }
     if (selectedOrderModal && selectedOrderModal.id === orderId) {
       setSelectedOrderModal(prev => ({ ...prev, status: newStatus }));
     }
@@ -2364,6 +2724,59 @@ export const KitchenPortal = () => {
   // STAFF & SHIFT STATE (TAB 4 - MATCHING REFERENCE IMAGE)
   // ==========================================
   const [staffList, setStaffList] = useState(INITIAL_KITCHEN_STAFF);
+
+  useEffect(() => {
+    let active = true;
+    const syncKitchenStaff = async () => {
+      try {
+        const res = await getStaff();
+        if (!active || !res?.ok || !Array.isArray(res.data) || !res.data.length) return;
+        const kitchenRows = res.data
+          .filter((s) => {
+            const role = String(s?.role || '').trim().toLowerCase();
+            const dept = String(s?.department || '').trim().toLowerCase();
+            return role === 'kitchen' || dept === 'kitchen';
+          })
+          .map((s) => {
+            const rawEmpId = String(s.employeeId || '').trim();
+            const formattedEmpId = rawEmpId && rawEmpId.toUpperCase().startsWith('EMP-')
+              ? rawEmpId
+              : `EMP-${1000 + (Number(rawEmpId || s.id) || 0)}`;
+            return {
+              id: s.id,
+              employeeId: formattedEmpId,
+            name: s.name || 'Kitchen Staff',
+            contact: s.phone || '—',
+            email: s.email || '—',
+            designation: s.designation || 'Chef',
+            station: s.station || 'Starter Station',
+            shiftName: s.shift || 'Morning',
+            shiftTime: s.shiftTime || '10:00 AM – 3:00 PM',
+            status: s.attendanceStatus || (s.status === 'Inactive' ? 'Off Duty' : 'On Duty'),
+            experience: s.experienceTenure || '1 Year',
+            joiningDate: s.joined || '—',
+              specialty: s.specialty || 'Culinary Operations',
+            };
+          });
+        if (kitchenRows.length) {
+          setStaffList(kitchenRows);
+        }
+      } catch {
+        // keep fallback staff list if API unavailable
+      }
+    };
+    syncKitchenStaff();
+    const intervalId = window.setInterval(syncKitchenStaff, 2000);
+    const onStaffUpdated = () => syncKitchenStaff();
+    window.addEventListener('lunar-staff-updated', onStaffUpdated);
+    window.addEventListener('storage', onStaffUpdated);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('lunar-staff-updated', onStaffUpdated);
+      window.removeEventListener('storage', onStaffUpdated);
+    };
+  }, []);
   const [stationList, setStationList] = useState(KITCHEN_STATION_ASSIGNMENTS);
   const [staffSearch, setStaffSearch] = useState('');
   const [designationFilter, setDesignationFilter] = useState('All');
@@ -2973,8 +3386,8 @@ export const KitchenPortal = () => {
     return staffList.filter(staff => {
       const q = staffSearch.toLowerCase().trim();
       const matchesSearch = !q ||
-        staff.name.toLowerCase().includes(q) ||
-        staff.id.toLowerCase().includes(q) ||
+        String(staff.name || '').toLowerCase().includes(q) ||
+        String(staff.employeeId || staff.id || '').toLowerCase().includes(q) ||
         staff.contact.toLowerCase().includes(q) ||
         staff.email.toLowerCase().includes(q);
 
@@ -2991,6 +3404,35 @@ export const KitchenPortal = () => {
     const start = (staffCurrentPage - 1) * staffPerPage;
     return filteredStaffList.slice(start, start + staffPerPage);
   }, [filteredStaffList, staffCurrentPage, staffPerPage]);
+
+  const computedStationList = useMemo(() => {
+    const STATION_WORK_LABELS = {
+      'Starter Station': 'Starters & Snacks',
+      'Main Course Station': 'Main Dishes',
+      'Hot Kitchen': 'Main Dishes & Curries',
+      'Beverage Station': 'Drinks & Beverages',
+      'Dessert Station': 'Desserts',
+      'Bakery & Dessert Station': 'Desserts & Pastries',
+      'Italian Kitchen': 'Pasta, Risotto & Pizzas',
+      'Grill & Fry Station': 'Grilled & Fried Items',
+      'Japanese Kitchen': 'Sushi & Japanese',
+      'Chinese Wok Station': 'Wok & Oriental',
+    };
+    const byStation = new Map();
+    staffList.forEach((staff) => {
+      const stationName = String(staff?.station || 'General Station').trim() || 'General Station';
+      if (!byStation.has(stationName)) byStation.set(stationName, []);
+      byStation.get(stationName).push(staff);
+    });
+    return Array.from(byStation.entries()).map(([station, members], idx) => ({
+      id: `STN-${String(idx + 1).padStart(2, '0')}`,
+      station,
+      assignedWork: STATION_WORK_LABELS[station] || `${station} Operations`,
+      totalStaff: members.length,
+      onDuty: members.filter((m) => m.status === 'On Duty').length,
+      members,
+    }));
+  }, [staffList]);
 
   // Sidebar navigation links (Matching User Reference Image 2 - My Profile removed)
   const sidebarLinks = [
@@ -3032,8 +3474,14 @@ export const KitchenPortal = () => {
             <span>Ready</span>
           </span>
         );
-      case 'Completed':
       case 'Served':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#D1FAE5] text-[#059669] border border-[#A7F3D0] whitespace-nowrap shadow-2xs">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+            <span>Served</span>
+          </span>
+        );
+      case 'Completed':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0] whitespace-nowrap shadow-2xs">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
@@ -3099,6 +3547,12 @@ export const KitchenPortal = () => {
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A] whitespace-nowrap shadow-2xs">
             <span className="font-extrabold text-[11px] leading-none">—</span>
             <span>Medium</span>
+          </span>
+        );
+      case 'Normal':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#F3F4F6] text-[#4B5563] border border-[#E5E7EB] whitespace-nowrap shadow-2xs">
+            <span>Normal</span>
           </span>
         );
       case 'Low':
@@ -3182,7 +3636,7 @@ export const KitchenPortal = () => {
           >
             <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center mb-2 shadow-xs transition-transform group-hover:scale-110">
               <CrossedUtensilsIcon className="w-5 h-5 text-white" />
-              </div>
+            </div>
 
             <h1 className="font-hanken text-[22px] font-bold text-white tracking-wide leading-tight">
               Aura Dining
@@ -3190,7 +3644,7 @@ export const KitchenPortal = () => {
             <p className="text-[10px] uppercase font-semibold tracking-[0.22em] text-white/80 mt-1">
               KITCHEN PORTAL
             </p>
-            </div>
+          </div>
 
           {/* Subtle Divider below logo matching Reference Image 3 */}
           <div className="w-full border-t border-white/10 my-5" />
@@ -3225,31 +3679,34 @@ export const KitchenPortal = () => {
               );
             })}
           </nav>
-          </div>
+        </div>
 
         {/* Organic Flowing Silk Wave Ribbon (Exact Match to User Reference Wave Image 1) */}
-        <div 
+        <div
           className="absolute left-0 right-0 pointer-events-none select-none z-0 overflow-hidden"
           style={{ bottom: '52px', height: '155px' }}
         >
-          <img 
-            src="/sidebar-wave.png" 
-            alt="Sidebar silk wave" 
-            className="w-full h-full object-fill pointer-events-none" 
+          <img
+            src="/sidebar-wave.png"
+            alt="Sidebar silk wave"
+            className="w-full h-full object-fill pointer-events-none"
           />
-          </div>
+        </div>
 
         {/* Sidebar Bottom: Logout Button (Exact Clean & Sharp Match) */}
         <div className="relative z-10 px-5 pb-6 pt-2">
           <button
             type="button"
-            onClick={() => navigate('/login')}
+            onClick={() => {
+              logout?.();
+              navigate('/login');
+            }}
             className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium text-white/90 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4 text-white/90 shrink-0" />
             <span>Logout</span>
           </button>
-          </div>
+        </div>
       </aside>
 
       {/* ========================================================
@@ -3257,30 +3714,30 @@ export const KitchenPortal = () => {
          ======================================================== */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen min-w-0 w-full overflow-x-hidden">
 
-        {/* Top Navbar Header (Matching Image 5) */}
-        <header className="px-4 sm:px-8 py-3.5 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-md z-30 border-b border-[#EAE3DF] w-full min-w-0 shadow-2xs">
+        {/* Top Navbar Header (Fixed on Scroll) */}
+        <header className="px-3.5 sm:px-8 py-2.5 sm:py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-2 fixed top-0 right-0 left-0 lg:left-64 bg-white/95 backdrop-blur-md z-30 border-b border-[#EAE3DF] shadow-2xs">
 
           {/* Left Title with Hamburger */}
-          <div className="flex items-center gap-3.5">
+          <div className="order-1 flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSidebarOpen(prev => !prev)}
-              className="p-1.5 rounded-lg text-[#3C3031] hover:bg-[#F8F4F2] transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-[#3C3031] hover:bg-[#F8F4F2] transition-colors cursor-pointer shrink-0"
               title="Toggle Sidebar"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h2 className="font-hanken text-xl sm:text-2xl font-bold text-[#3C3031] tracking-tight leading-none">
+            <h2 className="font-hanken text-base sm:text-2xl font-bold text-[#3C3031] tracking-tight leading-none truncate">
               {activeTab === 'dashboard' && 'Dashboard'}
               {activeTab === 'orders-kds' && 'Orders (KDS)'}
               {activeTab === 'inventory' && 'Stock & Issues'}
               {activeTab === 'staff' && 'Staff & Shift'}
               {activeTab === 'reports' && 'Kitchen Reports & Analytics'}
             </h2>
-            </div>
+          </div>
 
-          {/* Right Header Controls (Matching Image 5 & Requests: Date Range Picker, Notifications Popup, Profile Dropdown with Logout) */}
-          <div className="flex items-center gap-3 sm:gap-4">
+          {/* Right Header Controls: Date & Clock */}
+          <div className="order-3 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-end gap-2 sm:gap-3 pt-1.5 sm:pt-0 border-t border-[#EAE3DF]/70 sm:border-t-0 shrink-0">
 
             {/* 1. Date Range Picker Pill & Popup (Request 3: Start Date to End Date, End Date is optional) */}
             <div className="relative" ref={dateDropdownRef}>
@@ -3291,16 +3748,16 @@ export const KitchenPortal = () => {
                   setNotificationsOpen(false);
                   setProfileDropdownOpen(false);
                 }}
-                className="bg-white rounded-full border border-[#EAE3DF] px-3.5 sm:px-4 py-1.5 text-xs sm:text-[13px] text-[#3C3031] font-medium flex items-center gap-2 shadow-2xs hover:border-[#B5662C] transition-colors cursor-pointer select-none"
+                className="bg-white rounded-full border border-[#EAE3DF] px-2.5 sm:px-4 py-1 sm:py-1.5 text-[11px] sm:text-[13px] text-[#3C3031] font-medium flex items-center gap-1.5 sm:gap-2 shadow-2xs hover:border-[#B5662C] transition-colors cursor-pointer select-none whitespace-nowrap"
                 title="Select Date or Date Range"
               >
-                <Calendar className="w-4 h-4 text-[#B5662C] shrink-0" />
+                <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#B5662C] shrink-0" />
                 <span>{displayDateLabel}</span>
-                <ChevronDown className={`w-3.5 h-3.5 text-[#817773] shrink-0 transition-transform ${dateDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
+                <ChevronDown className={`w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#817773] shrink-0 transition-transform ${dateDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
               </button>
 
               {dateDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-72 sm:w-80 bg-white rounded-2xl border border-[#EAE3DF] shadow-xl p-4 z-50 text-xs animate-in fade-in zoom-in-95 duration-150">
+                <div className="fixed left-3 right-3 top-24 sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 bg-white rounded-2xl border border-[#EAE3DF] shadow-xl p-4 z-50 text-xs animate-in fade-in zoom-in-95 duration-150">
                   <div className="flex items-center justify-between pb-2.5 border-b border-[#EAE3DF]">
                     <div className="flex items-center gap-2">
                       <Calendar className="w-4 h-4 text-[#B5662C]" />
@@ -3380,94 +3837,27 @@ export const KitchenPortal = () => {
               )}
             </div>
 
-            {/* 2. Notification Bell Circle with Badge & Dropdown (Request 4) */}
-            <div className="relative" ref={notifDropdownRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  setNotificationsOpen(prev => !prev);
-                  setDateDropdownOpen(false);
-                  setProfileDropdownOpen(false);
-                }}
-                className="w-9 h-9 rounded-full bg-white border border-[#EAE3DF] flex items-center justify-center text-[#3C3031] hover:bg-[#F8F4F2] transition-colors shadow-2xs cursor-pointer relative"
-                title="Kitchen Notifications"
-              >
-                <Bell className="w-4 h-4 text-[#3C3031]" />
-                {kitchenNotifications.some(n => n.unread) && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#8F1533] text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
-                    {kitchenNotifications.filter(n => n.unread).length}
-                  </span>
-                )}
-              </button>
+            {/* 1.5 Live Real-Time Clock Pill */}
+            <LiveClockPill iconClassName="text-[#B5662C]" borderClassName="border-[#EAE3DF]" />
+          </div>
 
-              {notificationsOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-88 bg-white rounded-2xl border border-[#EAE3DF] shadow-xl p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
-                  <div className="flex items-center justify-between pb-2.5 border-b border-[#EAE3DF]">
-                    <div className="flex items-center gap-2">
-                      <Bell className="w-4 h-4 text-[#B5662C]" />
-                      <span className="font-bold text-sm text-[#3C3031]">Kitchen Notifications</span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FDE8EC] text-[#BE123C]">
-                        {kitchenNotifications.filter(n => n.unread).length} New
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setKitchenNotifications(prev => prev.map(n => ({ ...n, unread: false })));
-                      }}
-                      className="text-[11px] text-[#B5662C] hover:underline font-semibold cursor-pointer"
-                    >
-                      Mark all read
-                    </button>
-                  </div>
-
-                  <div className="space-y-2 mt-3 max-h-72 overflow-y-auto scrollbar-thin">
-                    {kitchenNotifications.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-[#817773]">No notifications right now.</p>
-                    ) : (
-                      kitchenNotifications.map((notif) => (
-                        <div
-                          key={notif.id}
-                          className={`p-2.5 rounded-xl border transition-all text-xs flex items-start gap-2.5 ${
-                            notif.unread
-                              ? 'bg-[#FFF9F5] border-[#FDE68A]'
-                              : 'bg-white border-[#EAE3DF]/80 opacity-80'
-                          }`}
-                        >
-                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                            notif.type === 'rush' ? 'bg-[#FEE2E2] text-[#DC2626]' :
-                            notif.type === 'warning' ? 'bg-[#FEF3C7] text-[#D97706]' :
-                            'bg-[#DCFCE7] text-[#16A34A]'
-                          }`}>
-                            {notif.type === 'rush' && <Flame className="w-4 h-4" />}
-                            {notif.type === 'warning' && <AlertTriangle className="w-4 h-4" />}
-                            {notif.type === 'success' && <CheckCircle2 className="w-4 h-4" />}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-1">
-                              <p className="font-bold text-[#3C3031] truncate">{notif.title}</p>
-                              <span className="text-[10px] text-[#817773] shrink-0">{notif.time}</span>
-                            </div>
-                            <p className="text-[11px] text-[#817773] mt-0.5 leading-snug">{notif.message}</p>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <div className="pt-2.5 mt-2 border-t border-[#EAE3DF] flex items-center justify-between text-xs text-[#817773]">
-                    <span>Orders & Stock Alert System</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotificationsOpen(false)}
-                      className="text-[#B5662C] font-semibold hover:underline cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+          {/* Right Header Controls: Notifications & Profile */}
+          <div className="order-2 sm:order-3 flex items-center gap-2 sm:gap-3 shrink-0">
+            {/* 2. Real-Time Notification Bell with Redirect */}
+            <PortalNotificationBell
+              role="kitchen"
+              title="Kitchen Notifications"
+              accentColor="#B5662C"
+              badgeBgClass="bg-[#8F1533]"
+              buttonClassName="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white border border-[#EAE3DF] text-[#3C3031] hover:bg-[#F8F4F2]"
+              onOpen={() => {
+                setDateDropdownOpen(false);
+                setProfileDropdownOpen(false);
+              }}
+              onNavigate={(tab) => {
+                if (tab) setActiveTab(tab);
+              }}
+            />
 
             {/* 3. User Avatar & Details with Dropdown & Logout (Requests 1 & 2: No profile page, Logout redirect to Login) */}
             <div className="relative" ref={profileDropdownRef}>
@@ -3480,7 +3870,7 @@ export const KitchenPortal = () => {
                 className="flex items-center gap-2.5 pl-1 cursor-pointer select-none group"
                 title="Account Menu"
               >
-                <div className="w-9 h-9 rounded-full bg-[#541525] text-white flex items-center justify-center font-bold text-xs tracking-wider shrink-0 shadow-2xs group-hover:ring-2 group-hover:ring-[#B5662C] transition-all">
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#541525] text-white flex items-center justify-center font-bold text-xs tracking-wider shrink-0 shadow-2xs group-hover:ring-2 group-hover:ring-[#B5662C] transition-all">
                   KM
                 </div>
                 <div className="hidden sm:flex flex-col text-left leading-tight">
@@ -3491,7 +3881,7 @@ export const KitchenPortal = () => {
                     Kitchen
                   </span>
                 </div>
-                <ChevronDown className={`w-3.5 h-3.5 text-[#817773] shrink-0 group-hover:text-[#3C3031] transition-transform duration-200 ${profileDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
+                <ChevronDown className={`hidden sm:block w-3.5 h-3.5 text-[#817773] shrink-0 group-hover:text-[#3C3031] transition-transform duration-200 ${profileDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
               </div>
 
               {/* Profile Dropdown with Logout (Request 2) */}
@@ -3512,6 +3902,7 @@ export const KitchenPortal = () => {
                       type="button"
                       onClick={() => {
                         setProfileDropdownOpen(false);
+                        logout?.();
                         navigate('/login');
                       }}
                       className="w-full px-4 py-2.5 flex items-center gap-2.5 text-xs text-[#DC2626] hover:bg-[#FEE2E2]/50 font-semibold transition-colors text-left cursor-pointer group"
@@ -3530,7 +3921,7 @@ export const KitchenPortal = () => {
         {/* ========================================================
             PAGE CONTENT ROUTING
            ======================================================== */}
-        <main className="p-4 sm:p-6 lg:p-8 flex-1 space-y-6 w-full min-w-0">
+        <main className="px-4 sm:px-6 lg:px-8 pt-[108px] sm:pt-[84px] pb-6 sm:pb-8 flex-1 space-y-6 w-full min-w-0">
 
           {/* ----------------------------------------------------
               TAB 1: KITCHEN DASHBOARD (EXACT IMAGE 1 REPLICA)
@@ -3546,7 +3937,7 @@ export const KitchenPortal = () => {
                 <p className="text-xs sm:text-[13px] text-[#817773] mt-1">
                   Here's what's happening in the kitchen for <strong className="text-[#3C3031]">{displayDateLabel}</strong>.
                 </p>
-                </div>
+              </div>
 
               {/* 1. ROW OF 6 SUMMARY STAT CARDS */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-3.5">
@@ -3555,69 +3946,69 @@ export const KitchenPortal = () => {
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#FDE8EC] text-[#E11D48] flex items-center justify-center shrink-0 shadow-xs">
                     <ClipboardList className="w-4.5 h-4.5 text-[#E11D48]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.totalOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Total Orders</span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 2: Pending Orders */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center shrink-0 shadow-xs">
                     <Clock className="w-4.5 h-4.5 text-[#0284C7]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.pendingOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Pending Orders</span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 3: Preparing Orders */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0 shadow-xs">
                     <Flame className="w-4.5 h-4.5 text-[#D97706]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.preparingOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Preparing Orders</span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 4: Ready Orders */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#DCFCE7] text-[#16A34A] flex items-center justify-center shrink-0 shadow-xs">
                     <CheckCircle2 className="w-4.5 h-4.5 text-[#16A34A]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.readyOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Ready Orders</span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 5: Delayed Orders */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center shrink-0 shadow-xs">
                     <AlertCircle className="w-4.5 h-4.5 text-[#DC2626]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.delayedOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Delayed Orders</span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 6: Cancelled Orders */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-3 sm:p-3.5 shadow-xs flex items-center gap-3 hover:shadow-md transition-all">
                   <div className="w-10 h-10 rounded-full bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center shrink-0 shadow-xs">
                     <XCircle className="w-4.5 h-4.5 text-[#DC2626]" />
-                    </div>
+                  </div>
                   <div className="flex flex-col justify-center min-w-0">
                     <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">{dashboardStats.cancelledOrders}</span>
                     <span className="text-xs text-[#817773] font-medium mt-1 leading-tight truncate">Cancelled Orders</span>
-                    </div>
                   </div>
-
                 </div>
+
+              </div>
 
               {/* 2. MIDDLE SECTION: 3 CARDS (Kitchen Performance + Order Trend Today + Quick Alerts) */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
@@ -3632,17 +4023,17 @@ export const KitchenPortal = () => {
                       <h3 className="font-hanken text-sm sm:text-base font-bold text-[#3C3031] tracking-wide">
                         Kitchen Performance
                       </h3>
-                      </div>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setActivePerformanceModal('efficiency')}
                       className="text-[11px] font-bold bg-[#DCFCE7] text-[#15803D] hover:bg-[#BBF7D0] px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs transition-colors cursor-pointer select-none"
                       title="View Kitchen Efficiency Breakdown"
                     >
-                      <span>● 94% Efficiency</span>
+                      <span>● {dashboardStats.onTimeRate}% Efficiency</span>
                       <ArrowUpRight className="w-3 h-3 text-[#15803D]" />
                     </button>
-                    </div>
+                  </div>
 
                   {/* 2 Columns inside: On-Time Order Completion Rate & Average Preparation Time */}
                   <div className="grid grid-cols-2 divide-x divide-[#EAE3DF] py-1">
@@ -3655,9 +4046,9 @@ export const KitchenPortal = () => {
                     >
                       <div className="w-10 h-10 rounded-full bg-[#DCFCE7] flex items-center justify-center text-[#16A34A] mb-1.5 shadow-2xs group-hover:scale-105 transition-transform">
                         <CheckCircle2 className="w-5 h-5 text-[#16A34A] stroke-[2.5]" />
-                        </div>
+                      </div>
                       <span className="font-hanken text-2xl font-bold text-[#16A34A] leading-none group-hover:text-[#15803D] transition-colors">
-                        {onTimeRatePercent}%
+                        {dashboardStats.onTimeRate}%
                       </span>
                       <p className="text-xs text-[#3C3031] font-bold mt-1 leading-tight">
                         On-Time Order<br />Completion Rate
@@ -3665,7 +4056,7 @@ export const KitchenPortal = () => {
                       <span className="text-[10px] text-[#16A34A] font-semibold mt-1 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
                         Target: 90% <ArrowUpRight className="w-2.5 h-2.5" />
                       </span>
-                      </div>
+                    </div>
 
                     {/* Right: Average Preparation Time (Static Metric, No Modal) */}
                     <div
@@ -3673,7 +4064,7 @@ export const KitchenPortal = () => {
                     >
                       <div className="w-10 h-10 rounded-full bg-[#FDE8EC] border border-[#FCD2D9] flex items-center justify-center text-[#9A4A22] mb-1.5 shadow-2xs">
                         <Clock className="w-5 h-5 text-[#9A4A22]" />
-                        </div>
+                      </div>
                       <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-none">
                         {avgPrepTimeMinutes} min
                       </span>
@@ -3683,9 +4074,9 @@ export const KitchenPortal = () => {
                       <span className="text-[10px] text-[#817773] font-medium mt-1">
                         Benchmark: &lt; 12 min
                       </span>
-                      </div>
-
                     </div>
+
+                  </div>
 
                   {/* Bottom: Total Completed Orders Progress Section (Clickable Action) */}
                   <div
@@ -3698,18 +4089,18 @@ export const KitchenPortal = () => {
                         Total Completed Orders
                         <ArrowUpRight className="w-3 h-3 text-[#817773] group-hover:text-[#B5662C]" />
                       </span>
-                      <span className="font-bold text-[#16A34A]">{completedOrdersCount} <span className="text-[10px] text-[#817773] font-medium">/ 124 Orders ({Math.round((completedOrdersCount / 124) * 100)}%)</span></span>
-                      </div>
+                      <span className="font-bold text-[#16A34A]">{dashboardStats.completedCount} <span className="text-[10px] text-[#817773] font-medium">/ {dashboardStats.totalOrders} Orders ({dashboardStats.completedPct}%)</span></span>
+                    </div>
                     <div className="w-full bg-[#EAE3DF]/50 rounded-full h-2 overflow-hidden">
-                      <div className="bg-[#16A34A] h-full rounded-full transition-all duration-500" style={{ width: `${Math.round((completedOrdersCount / 124) * 100)}%` }}></div>
-                      </div>
+                      <div className="bg-[#16A34A] h-full rounded-full transition-all duration-500" style={{ width: `${dashboardStats.completedPct}%` }}></div>
+                    </div>
                     <div className="flex items-center justify-between text-[11px] text-[#817773] pt-0.5">
                       <span className="font-medium">⚡ Rush Target: &lt; 12 min</span>
-                      <span className="font-medium">🍳 4 Active Stations</span>
-                      </div>
+                      <span className="font-medium">🍳 {dashboardStats.activeStationsCount} Active Stations</span>
                     </div>
-
                   </div>
+
+                </div>
 
                 {/* Center Card: Order Trend Today (~33%, col-span-4) */}
                 <div className="lg:col-span-4 bg-white rounded-2xl border border-[#EAE3DF] p-4 sm:p-4.5 shadow-xs flex flex-col justify-between gap-3">
@@ -3721,11 +4112,11 @@ export const KitchenPortal = () => {
                       <h3 className="font-hanken text-sm sm:text-base font-bold text-[#3C3031] tracking-wide">
                         Order Trend Today
                       </h3>
-                      </div>
+                    </div>
                     <span className="text-[11px] font-semibold text-[#B5662C] bg-[#F8F4F2] border border-[#EAE3DF] px-2.5 py-0.5 rounded-full">
                       {dashboardStats.totalOrders} Total Orders
                     </span>
-                    </div>
+                  </div>
 
                   {/* Donut Chart and Legend */}
                   <div className="flex items-center justify-center sm:justify-around gap-4 py-1">
@@ -3782,8 +4173,8 @@ export const KitchenPortal = () => {
                       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                         <span className="font-hanken text-2xl font-bold text-[#3C3031] leading-tight">{dashboardStats.totalOrders}</span>
                         <span className="text-[10px] text-[#817773] font-semibold uppercase tracking-wider">Total</span>
-                        </div>
                       </div>
+                    </div>
 
                     {/* Donut Legend with pill cards */}
                     <div className="space-y-2 text-xs flex-1 max-w-[170px]">
@@ -3791,28 +4182,28 @@ export const KitchenPortal = () => {
                         <div className="flex items-center gap-2">
                           <span className="w-2.5 h-2.5 rounded-full bg-[#B5662C] shrink-0"></span>
                           <span className="font-semibold text-[#3C3031]">Pending</span>
-                          </div>
-                        <span className="text-xs font-bold text-[#B5662C]">{dashboardStats.pendingOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.pendingPct}%)</span></span>
                         </div>
+                        <span className="text-xs font-bold text-[#B5662C]">{dashboardStats.pendingOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.pendingPct}%)</span></span>
+                      </div>
 
                       <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#FEF3C7]/40 border border-[#FDE68A]/60">
                         <div className="flex items-center gap-2">
                           <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B] shrink-0"></span>
                           <span className="font-semibold text-[#3C3031]">Preparing</span>
-                          </div>
-                        <span className="text-xs font-bold text-[#D97706]">{dashboardStats.preparingOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.preparingPct}%)</span></span>
                         </div>
+                        <span className="text-xs font-bold text-[#D97706]">{dashboardStats.preparingOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.preparingPct}%)</span></span>
+                      </div>
 
                       <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#DCFCE7]/40 border border-[#BBF7D0]/60">
                         <div className="flex items-center gap-2">
                           <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] shrink-0"></span>
                           <span className="font-semibold text-[#3C3031]">Ready</span>
-                          </div>
-                        <span className="text-xs font-bold text-[#16A34A]">{dashboardStats.readyOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.readyPct}%)</span></span>
                         </div>
+                        <span className="text-xs font-bold text-[#16A34A]">{dashboardStats.readyOrders} <span className="text-[10px] text-[#817773] font-normal">({dashboardStats.readyPct}%)</span></span>
                       </div>
-
                     </div>
+
+                  </div>
 
                   {/* Hourly Peak & Volume Distribution Bar (Eliminates empty whitespace) */}
                   <div className="pt-2 border-t border-[#EAE3DF]/70 space-y-1.5">
@@ -3823,17 +4214,17 @@ export const KitchenPortal = () => {
                       <span className="font-semibold text-[#15803D] flex items-center gap-1">
                         ● Optimal Flow
                       </span>
-                      </div>
+                    </div>
 
                     {/* Proportional Mini Progress Segment Bar */}
                     <div className="w-full h-1.5 bg-[#F8F4F2] rounded-full overflow-hidden flex">
                       <div className="bg-[#B5662C] h-full" style={{ width: `${dashboardStats.pendingPct}%` }} title={`Pending: ${dashboardStats.pendingPct}%`}></div>
                       <div className="bg-[#F59E0B] h-full" style={{ width: `${dashboardStats.preparingPct}%` }} title={`Preparing: ${dashboardStats.preparingPct}%`}></div>
                       <div className="bg-[#10B981] h-full" style={{ width: `${dashboardStats.readyPct}%` }} title={`Ready: ${dashboardStats.readyPct}%`}></div>
-                      </div>
                     </div>
-
                   </div>
+
+                </div>
 
                 {/* Right Card: Quick Alerts (~33%, col-span-4) */}
                 <div className="lg:col-span-4 bg-white rounded-2xl border border-[#EAE3DF] p-4 sm:p-4.5 shadow-xs flex flex-col justify-between gap-3">
@@ -3845,7 +4236,7 @@ export const KitchenPortal = () => {
                       <h3 className="font-hanken text-sm sm:text-base font-bold text-[#3C3031] tracking-wide">
                         Quick Alerts
                       </h3>
-                      </div>
+                    </div>
                     {kitchenAlerts.filter(a => !a.status.includes('Resolved')).length > 0 ? (
                       <span className="text-[11px] font-bold text-[#DC2626] bg-[#FDE8EC] border border-[#FCA5A5] px-2.5 py-0.5 rounded-full flex items-center gap-1.5 shadow-2xs">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626] animate-pulse"></span>
@@ -3857,7 +4248,7 @@ export const KitchenPortal = () => {
                         All Resolved
                       </span>
                     )}
-                    </div>
+                  </div>
 
                   {/* Alert Rows: 4 Distinct Categories Requested */}
                   <div className="space-y-1.5 py-0.5">
@@ -3867,43 +4258,40 @@ export const KitchenPortal = () => {
                         <div
                           key={alt.id}
                           onClick={() => handleQuickAlertClick(alt)}
-                          className={`flex items-center justify-between p-2 sm:p-2.2 rounded-xl border transition-all cursor-pointer group ${
-                            isResolved
-                              ? 'bg-[#F9FAFB] border-stone-200 opacity-60 hover:opacity-100 hover:bg-[#F8F4F2]'
-                              : alt.category === 'quality'
-                                ? 'bg-[#FEF2F2]/70 border-[#FECACA]/70 hover:bg-[#FEE2E2]/60 hover:border-[#EF4444]'
-                                : alt.category === 'stock-request'
-                                  ? 'bg-[#EFF6FF]/70 border-[#BFDBFE]/70 hover:bg-[#DBEAFE]/60 hover:border-[#3B82F6]'
-                                  : alt.category === 'pending-stock'
-                                    ? 'bg-[#FFFBEB]/70 border-[#FDE68A]/70 hover:bg-[#FEF3C7]/60 hover:border-[#F59E0B]'
-                                    : 'bg-[#FFF1F2]/70 border-[#FECDD3]/70 hover:bg-[#FFE4E6]/60 hover:border-[#F43F5E]'
-                          }`}
+                          className={`flex items-center justify-between p-2 sm:p-2.2 rounded-xl border transition-all cursor-pointer group ${isResolved
+                            ? 'bg-[#F9FAFB] border-stone-200 opacity-60 hover:opacity-100 hover:bg-[#F8F4F2]'
+                            : alt.category === 'quality'
+                              ? 'bg-[#FEF2F2]/70 border-[#FECACA]/70 hover:bg-[#FEE2E2]/60 hover:border-[#EF4444]'
+                              : alt.category === 'stock-request'
+                                ? 'bg-[#EFF6FF]/70 border-[#BFDBFE]/70 hover:bg-[#DBEAFE]/60 hover:border-[#3B82F6]'
+                                : alt.category === 'pending-stock'
+                                  ? 'bg-[#FFFBEB]/70 border-[#FDE68A]/70 hover:bg-[#FEF3C7]/60 hover:border-[#F59E0B]'
+                                  : 'bg-[#FFF1F2]/70 border-[#FECDD3]/70 hover:bg-[#FFE4E6]/60 hover:border-[#F43F5E]'
+                            }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             {/* Category Icon Badge */}
-                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${
-                              isResolved
-                                ? 'bg-stone-200 text-stone-600'
-                                : alt.category === 'quality'
-                                  ? 'bg-[#FEE2E2] text-[#DC2626]'
-                                  : alt.category === 'stock-request'
-                                    ? 'bg-[#DBEAFE] text-[#2563EB]'
-                                    : alt.category === 'pending-stock'
-                                      ? 'bg-[#FEF3C7] text-[#D97706]'
-                                      : 'bg-[#FDE8EC] text-[#BE123C]'
-                            }`}>
+                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${isResolved
+                              ? 'bg-stone-200 text-stone-600'
+                              : alt.category === 'quality'
+                                ? 'bg-[#FEE2E2] text-[#DC2626]'
+                                : alt.category === 'stock-request'
+                                  ? 'bg-[#DBEAFE] text-[#2563EB]'
+                                  : alt.category === 'pending-stock'
+                                    ? 'bg-[#FEF3C7] text-[#D97706]'
+                                    : 'bg-[#FDE8EC] text-[#BE123C]'
+                              }`}>
                               {alt.category === 'quality' && <ShieldAlert className="w-3.5 h-3.5" />}
                               {alt.category === 'stock-request' && <ClipboardList className="w-3.5 h-3.5" />}
                               {alt.category === 'pending-stock' && <Boxes className="w-3.5 h-3.5" />}
                               {alt.category === 'delay-order' && <AlertCircle className="w-3.5 h-3.5" />}
-                              </div>
+                            </div>
 
                             {/* Alert Details */}
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <p className={`text-xs font-bold transition-colors truncate ${
-                                  isResolved ? 'line-through text-stone-500' : 'text-[#3C3031] group-hover:text-[#B5662C]'
-                                }`}>
+                                <p className={`text-xs font-bold transition-colors truncate ${isResolved ? 'text-stone-600' : 'text-[#3C3031] group-hover:text-[#B5662C]'
+                                  }`}>
                                   {alt.title}
                                 </p>
                                 {isResolved ? (
@@ -3911,35 +4299,34 @@ export const KitchenPortal = () => {
                                     Resolved
                                   </span>
                                 ) : (
-                                  <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded shrink-0 ${
-                                    alt.category === 'quality'
-                                      ? 'bg-red-100 text-red-700'
-                                      : alt.category === 'stock-request'
-                                        ? 'bg-blue-100 text-blue-700'
-                                        : alt.category === 'pending-stock'
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-rose-100 text-rose-700'
-                                  }`}>
+                                  <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded shrink-0 ${alt.category === 'quality'
+                                    ? 'bg-red-100 text-red-700'
+                                    : alt.category === 'stock-request'
+                                      ? 'bg-blue-100 text-blue-700'
+                                      : alt.category === 'pending-stock'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-rose-100 text-rose-700'
+                                    }`}>
                                     Action Required
                                   </span>
                                 )}
-                                </div>
+                              </div>
                               <p className="text-[11px] text-[#817773] truncate">
                                 {alt.detail}
                               </p>
-                              </div>
                             </div>
+                          </div>
 
                           <div className="flex items-center gap-1 shrink-0 ml-1.5">
                             <span className="text-[10px] font-bold text-[#B5662C] group-hover:underline hidden sm:inline">
                               Action
                             </span>
                             <ChevronRight className="w-3.5 h-3.5 text-[#817773] group-hover:translate-x-0.5 group-hover:text-[#B5662C] transition-all" />
-                            </div>
                           </div>
+                        </div>
                       );
                     })}
-                    </div>
+                  </div>
 
                   {/* Bottom Action Hint & Log Trigger */}
                   <div className="pt-2 border-t border-[#EAE3DF]/70 flex items-center justify-between text-xs text-[#817773]">
@@ -3955,11 +4342,11 @@ export const KitchenPortal = () => {
                       <span>Alerts Log & Reset</span>
                       <ArrowUpRight className="w-3 h-3 text-[#B5662C]" />
                     </button>
-                    </div>
-
                   </div>
 
                 </div>
+
+              </div>
 
               {/* 3. BOTTOM SECTION: LIVE ORDERS TABLE (EXACT IMAGE 1 REPLICA) */}
               <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-xs overflow-hidden">
@@ -3971,7 +4358,7 @@ export const KitchenPortal = () => {
                     <h3 className="font-hanken text-lg font-bold text-white tracking-wide">
                       Live Orders
                     </h3>
-                    </div>
+                  </div>
 
                   {/* Search Bar matching Image 1 */}
                   <div className="relative w-full sm:w-80">
@@ -3983,8 +4370,8 @@ export const KitchenPortal = () => {
                       onChange={(e) => setSearchQuery(e.target.value)}
                       className="w-full bg-white text-[#3C3031] rounded-full pl-9 pr-4 py-1.5 text-xs border-0 placeholder-[#8C8285] focus:outline-none focus:ring-2 focus:ring-[#D94B68] shadow-inner"
                     />
-                    </div>
                   </div>
+                </div>
 
                 {/* Table Content */}
                 <div className="overflow-x-auto scrollbar-thin scrollbar-thumb-[#E8A5B2] hover:scrollbar-thumb-[#9A4A22] scrollbar-track-[#F8F4F2]">
@@ -4010,9 +4397,9 @@ export const KitchenPortal = () => {
                           </td>
                         </tr>
                       ) : (
-                        filteredLiveOrders.map((ord) => (
+                        filteredLiveOrders.slice(0, 5).map((ord) => (
                           <tr key={ord.id} className="hover:bg-[#EAE3DF]/20 transition-colors">
-                            <td className="w-[11%] py-3.5 px-3.5 font-semibold text-[#3C3031] whitespace-nowrap text-left">
+                            <td className="w-[11%] py-3.5 px-3.5 font-semibold text-[#3C3031] truncate text-left" title={ord.id}>
                               {ord.id}
                             </td>
                             <td className="w-[11%] py-3.5 px-3.5 text-[#4A4545] whitespace-nowrap text-left">
@@ -4021,11 +4408,11 @@ export const KitchenPortal = () => {
                             <td className="w-[9%] py-3.5 px-3.5 font-semibold text-[#3C3031] whitespace-nowrap text-left">
                               {ord.tableNo}
                             </td>
-                            <td className="w-[11%] py-3.5 px-3.5 text-[#4A4545] whitespace-nowrap text-left">
-                              {ord.source}
+                            <td className="w-[11%] py-3.5 px-3.5 text-[#4A4545] truncate text-left" title={ord.source || ord.orderSource || 'Dine-In'}>
+                              {ord.source || ord.orderSource || 'Dine-In'}
                             </td>
                             <td className="w-[11%] py-3.5 px-3.5 whitespace-nowrap text-left">
-                              {renderPriorityBadge(ord.priority || (ord.status === 'High' ? 'Urgent' : 'Medium'))}
+                              {renderPriorityBadge(computeOrderWaitingPriority(ord, priorityNowTick, bookings, storeOrders))}
                             </td>
                             <td className="w-[13%] py-3.5 px-3.5 whitespace-nowrap text-left">
                               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#F8F4F2] border border-[#EAE3DF] text-[#B5662C]">
@@ -4033,7 +4420,7 @@ export const KitchenPortal = () => {
                               </span>
                             </td>
                             <td className="w-[10%] py-3.5 px-3 text-center text-[#3C3031] font-semibold whitespace-nowrap">
-                              {ord.totalItems}
+                              {ord.totalItems ?? ord.dishCount ?? (Array.isArray(ord.items) ? ord.items.reduce((sum, i) => sum + (Number(i.qty) || 1), 0) : 0)}
                             </td>
                             <td className="w-[12%] py-3.5 px-3.5 text-left whitespace-nowrap">
                               <div className="flex items-center justify-start">
@@ -4050,7 +4437,9 @@ export const KitchenPortal = () => {
                                       id: ord.id,
                                       time: ord.time,
                                       tableNo: ord.tableNo,
-                                      priority: ord.priority || (ord.status === 'High' ? 'Urgent' : 'Medium'),
+                                      priority: computeOrderWaitingPriority(ord, priorityNowTick, bookings, storeOrders),
+                                      createdAt: ord.createdAt,
+                                      updatedAt: ord.updatedAt,
                                       station: ord.station || (ord.items?.[0]?.station ? ord.items[0].station : 'Main Course'),
                                       customer: ord.items?.[0]?.name || 'Guest Order',
                                       dishCount: ord.totalItems || (ord.items ? ord.items.reduce((s, it) => s + (it.qty || 1), 0) : 1),
@@ -4080,11 +4469,11 @@ export const KitchenPortal = () => {
                       )}
                     </tbody>
                   </table>
-                  </div>
-
                 </div>
 
               </div>
+
+            </div>
           )}
 
           {/* ----------------------------------------------------
@@ -4113,6 +4502,34 @@ export const KitchenPortal = () => {
                     />
                   </div>
 
+                  {/* Station Filter Dropdown */}
+                  <div className="relative shrink-0">
+                    <select
+                      value={kdsStationFilter}
+                      onChange={(e) => {
+                        setKdsStationFilter(e.target.value);
+                        setKdsCurrentPage(1);
+                      }}
+                      className="appearance-none bg-white border border-[#EAE3DF] rounded-xl pl-4 pr-10 py-2.5 text-xs sm:text-sm text-[#3C3031] font-semibold shadow-2xs focus:outline-none focus:border-[#B5662C] cursor-pointer min-w-[170px] hover:bg-[#FAF7F2]/60 transition-colors"
+                      aria-label="Filter by station"
+                    >
+                      {[
+                        'All Stations',
+                        'Main Course',
+                        'Grill Station',
+                        'Pizza Station',
+                        'Pasta & Sauté',
+                        'Dessert Station',
+                        'Beverage Station'
+                      ].map((station) => (
+                        <option key={station} value={station}>
+                          {station}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#817773] pointer-events-none" />
+                  </div>
+
                   {/* Status Filter Dropdown (Replaces 10-per-page & top pills row, matching Image 4) */}
                   <div className="relative shrink-0">
                     <select
@@ -4135,42 +4552,42 @@ export const KitchenPortal = () => {
 
                 {/* Orders Table */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse table-fixed min-w-[900px]">
+                  <table className="w-full text-left border-collapse table-fixed min-w-[1100px]">
                     <thead>
-                      <tr className="bg-[#FEFAF8] text-[#500F1D] border-b border-[#EAE3DF] text-xs sm:text-[13px] font-bold select-none">
-                        <th className="w-[11%] py-3.5 px-3.5 font-bold whitespace-nowrap">
+                      <tr className="bg-[#FEFAF8] text-[#500F1D] border-b border-[#EAE3DF] text-xs font-bold select-none">
+                        <th className="w-[12%] py-3.5 px-3 font-bold whitespace-nowrap">
                           <span>Order ID</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[10%] py-3.5 px-3 font-bold whitespace-nowrap">
+                        <th className="w-[9%] py-3.5 px-2.5 font-bold whitespace-nowrap">
                           <span>Order Time</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[8%] py-3.5 px-2.5 font-bold whitespace-nowrap">
+                        <th className="w-[7%] py-3.5 px-2 font-bold whitespace-nowrap">
                           <span>Table</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[11%] py-3.5 px-3 font-bold whitespace-nowrap">
+                        <th className="w-[9%] py-3.5 px-2 font-bold whitespace-nowrap">
                           <span>Priority</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[13%] py-3.5 px-3 font-bold whitespace-nowrap">
+                        <th className="w-[12%] py-3.5 px-2.5 font-bold whitespace-nowrap">
                           <span>Station</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[20%] py-3.5 px-3 font-bold whitespace-nowrap">
+                        <th className="w-[20%] py-3.5 px-2.5 font-bold whitespace-nowrap">
                           <span>Customer / Dishes</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[8%] py-3.5 px-2 text-center font-bold whitespace-nowrap">
+                        <th className="w-[7%] py-3.5 px-2 text-center font-bold whitespace-nowrap">
                           <span>Items</span>
                           <span className="text-[10px] text-[#817773] ml-1">⇅</span>
                         </th>
-                        <th className="w-[11%] py-3.5 px-3 font-bold text-left whitespace-nowrap">Status</th>
-                        <th className="w-[13%] py-3.5 px-3 font-bold text-center whitespace-nowrap">Action</th>
+                        <th className="w-[12%] py-3.5 px-3 font-bold text-left whitespace-nowrap">Status</th>
+                        <th className="w-[12%] py-3.5 px-3 font-bold text-center whitespace-nowrap">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#EAE3DF]/60 text-xs sm:text-[13px]">
+                    <tbody className="divide-y divide-[#EAE3DF]/60 text-xs">
                       {paginatedKdsOrders.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="py-12 text-center text-[#817773]">
@@ -4186,34 +4603,40 @@ export const KitchenPortal = () => {
                               key={ord.id}
                               className={`hover:bg-[#FAF7F2]/60 transition-colors ${isSelected ? 'bg-[#FAF7F2]' : ''}`}
                             >
-                              <td className="py-3.5 px-3.5 font-bold text-[#500F1D] whitespace-nowrap">
-                                {ord.id}
+                              <td className="py-3.5 px-3 font-bold text-[#500F1D] overflow-hidden">
+                                <span className="block truncate" title={ord.id}>
+                                  {ord.id}
+                                </span>
                               </td>
-                              <td className="py-3.5 px-3 text-[#3C3031] whitespace-nowrap font-medium">
+                              <td className="py-3.5 px-2.5 text-[#3C3031] whitespace-nowrap font-medium">
                                 {ord.time}
                               </td>
-                              <td className="py-3.5 px-2.5 whitespace-nowrap">
+                              <td className="py-3.5 px-2 whitespace-nowrap">
                                 <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FDF2F4] text-[#991B1B] border border-[#FECDD3]/70">
                                   {ord.tableNo}
                                 </span>
                               </td>
-                              <td className="py-3.5 px-3 whitespace-nowrap">
-                                {renderPriorityBadge(ord.priority || (ord.status === 'High' ? 'Urgent' : ord.dishCount >= 5 ? 'High' : 'Medium'))}
+                              <td className="py-3.5 px-2 whitespace-nowrap">
+                                {renderPriorityBadge(computeOrderWaitingPriority(ord, priorityNowTick, bookings, storeOrders))}
                               </td>
-                              <td className="py-3.5 px-3 whitespace-nowrap">
-                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#F8F4F2] border border-[#EAE3DF] text-[#B5662C]">
+                              <td className="py-3.5 px-2.5 overflow-hidden">
+                                <span
+                                  className="inline-block max-w-full truncate px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#F8F4F2] border border-[#EAE3DF] text-[#B5662C] align-middle"
+                                  title={ord.station || (ord.items?.[0]?.station ? ord.items[0].station : ord.dishCount > 4 ? 'Main Course' : 'Sauté & Pastas')}
+                                >
                                   {ord.station || (ord.items?.[0]?.station ? ord.items[0].station : ord.dishCount > 4 ? 'Main Course' : 'Sauté & Pastas')}
                                 </span>
                               </td>
-                              <td className="py-3.5 px-3 text-[#3C3031] font-medium whitespace-nowrap overflow-hidden">
+                              <td className="py-3.5 px-3 text-[#3C3031] font-medium overflow-hidden">
                                 {(() => {
                                   const dishSummary = ord.items && ord.items.length > 0
                                     ? ord.items.map(it => it.name).join(', ')
-                                    : (ord.customer || '-');
+                                    : 'No dishes';
                                   return (
-                                    <span className="block truncate" title={dishSummary}>
-                                      {dishSummary}
-                                    </span>
+                                    <div className="min-w-0">
+                                      <span className="block truncate font-semibold" title={ord.customer || 'Customer'}>{ord.customer || 'Customer'}</span>
+                                      <span className="block truncate text-[11px] text-[#817773]" title={dishSummary}>{dishSummary}</span>
+                                    </div>
                                   );
                                 })()}
                               </td>
@@ -4225,49 +4648,29 @@ export const KitchenPortal = () => {
                               </td>
                               <td className="py-3.5 px-3 whitespace-nowrap">
                                 <div className="flex items-center justify-center gap-2">
-                                  {isPending ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleKdsAccept(ord.id)}
-                                        className="bg-[#15803D] hover:bg-[#166534] text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-xs active:scale-95 flex items-center gap-1.5 cursor-pointer select-none"
-                                        title="Accept this pending order and start cooking"
-                                      >
-                                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                        <span>Accept</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedKdsOrder(ord);
-                                          setKdsTimerSeconds(1800);
-                                          const isDone = ord.status === 'Ready' || ord.status === 'Completed' || ord.status === 'Served' || ord.status === 'Cancelled' || ord.status === 'On Hold';
-                                          setIsTimerRunning(!isDone);
-                                          setIsEditingTimer(false);
-                                          setCustomTimerMinutes('30');
-                                        }}
-                                        className="bg-white hover:bg-[#FAF7F2] text-[#3C3031] border border-[#EAE3DF] text-xs font-semibold px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors shadow-2xs cursor-pointer select-none"
-                                      >
-                                        <span>View</span>
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedKdsOrder(ord);
-                                        setKdsTimerSeconds(1800);
-                                        const isDone = ord.status === 'Ready' || ord.status === 'Completed' || ord.status === 'Served' || ord.status === 'Cancelled' || ord.status === 'On Hold';
-                                        setIsTimerRunning(!isDone);
-                                        setIsEditingTimer(false);
-                                        setCustomTimerMinutes('30');
-                                      }}
-                                      className="bg-white hover:bg-[#FAF7F2] hover:text-[#B5662C] hover:border-[#B5662C] text-[#3C3031] border border-[#EAE3DF] text-xs font-semibold px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer select-none"
-                                    >
-                                      <Eye className="w-3.5 h-3.5 text-[#817773]" />
-                                      <span>View Details</span>
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const savedTimer = readOrderTimerState(ord.id);
+                                      const isAcceptedOrPrep = ord.status === 'Preparing' || ord.status === 'Accepted';
+                                      const initialSeconds = savedTimer ? computeRemainingSeconds(savedTimer, 1800) : 1800;
+                                      const initialRunning = savedTimer
+                                        ? (isAcceptedOrPrep ? Boolean(savedTimer.isRunning) : false)
+                                        : isAcceptedOrPrep;
+                                      setSelectedKdsOrder(ord);
+                                      setKdsTimerSeconds(initialSeconds);
+                                      setIsTimerRunning(initialRunning);
+                                      if (!savedTimer && isAcceptedOrPrep) {
+                                        syncKitchenTimerToStorage(ord.id, true, initialSeconds);
+                                      }
+                                      setIsEditingTimer(false);
+                                      setCustomTimerMinutes(String(Math.max(1, Math.round(initialSeconds / 60))));
+                                    }}
+                                    className="bg-white hover:bg-[#FAF7F2] hover:text-[#B5662C] hover:border-[#B5662C] text-[#3C3031] border border-[#EAE3DF] text-xs font-semibold px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer select-none"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-[#817773]" />
+                                    <span>View Details</span>
+                                  </button>
                                 </div>
                               </td>
                             </tr>
@@ -4279,11 +4682,7 @@ export const KitchenPortal = () => {
                 </div>
 
                 {/* KDS Pagination Footer Matching Reference Image 4 */}
-                <div className="p-4 sm:p-5 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-[13px] text-[#817773] select-none bg-white">
-                  <div>
-                    Showing <strong className="text-[#3C3031]">{paginatedKdsOrders.length > 0 ? (kdsCurrentPage - 1) * kdsPerPage + 1 : 0}–{Math.min(kdsCurrentPage * kdsPerPage, totalKdsOrders)}</strong> of <strong className="text-[#3C3031]">{totalKdsOrders}</strong> orders
-                  </div>
-
+                <div className="p-4 sm:p-5 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-end gap-3 text-xs sm:text-[13px] text-[#817773] select-none bg-white">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -4298,11 +4697,10 @@ export const KitchenPortal = () => {
                         key={page}
                         type="button"
                         onClick={() => setKdsCurrentPage(page)}
-                        className={`w-7 h-7 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center ${
-                          kdsCurrentPage === page
-                            ? 'bg-[#500F1D] text-white shadow-xs'
-                            : 'border border-[#EAE3DF] bg-white text-[#3C3031] hover:bg-[#F8F4F2]'
-                        }`}
+                        className={`w-7 h-7 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center ${kdsCurrentPage === page
+                          ? 'bg-[#500F1D] text-white shadow-xs'
+                          : 'border border-[#EAE3DF] bg-white text-[#3C3031] hover:bg-[#F8F4F2]'
+                          }`}
                       >
                         {page}
                       </button>
@@ -4335,9 +4733,9 @@ export const KitchenPortal = () => {
                   <div className="flex items-center gap-3 font-semibold text-xs sm:text-sm">
                     <div className="w-7 h-7 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0">
                       <Check className="w-4 h-4 stroke-[3]" />
-                      </div>
-                    <span>{stockSuccessAlert}</span>
                     </div>
+                    <span>{stockSuccessAlert}</span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setStockSuccessAlert(null)}
@@ -4345,7 +4743,7 @@ export const KitchenPortal = () => {
                   >
                     <X className="w-4 h-4" />
                   </button>
-                  </div>
+                </div>
               )}
 
               {/* 1. ROW OF 4 SUMMARY STAT CARDS */}
@@ -4356,45 +4754,45 @@ export const KitchenPortal = () => {
                   <div className="w-9 h-9 rounded-full bg-[#DBEAFE] border border-[#BFDBFE] flex items-center justify-center shrink-0 shadow-2xs">
                     <div className="w-6 h-6 rounded-full bg-white flex items-center justify-center shadow-xs">
                       <ClipboardList className="w-3.5 h-3.5 text-[#2563EB]" />
-                      </div>
                     </div>
+                  </div>
                   <div className="flex flex-col">
                     <span className="text-xs text-[#817773] font-medium leading-tight">Stock Request</span>
                     <span className="font-hanken text-2xl sm:text-3xl font-bold text-[#1E40AF] mt-0.5 leading-none">
                       {stockStats.stockRequest}
                     </span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 2: Pending Stock */}
                 <div className="bg-[#FFFBEB] rounded-2xl border border-[#FEF3C7] p-4 shadow-xs flex items-center gap-3.5 hover:shadow-md transition-shadow">
                   <div className="w-9 h-9 rounded-full bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center shrink-0 shadow-2xs">
                     <div className="w-6 h-6 rounded-full bg-white flex items-center justify-center shadow-xs">
                       <Clock className="w-3.5 h-3.5 text-[#D97706]" />
-                      </div>
                     </div>
+                  </div>
                   <div className="flex flex-col">
                     <span className="text-xs text-[#817773] font-medium leading-tight">Pending Stock</span>
                     <span className="font-hanken text-2xl sm:text-3xl font-bold text-[#D97706] mt-0.5 leading-none">
                       {stockStats.pendingStock}
                     </span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 3: Resolved stock */}
                 <div className="bg-[#F0FDF4] rounded-2xl border border-[#DCFCE7] p-4 shadow-xs flex items-center gap-3.5 hover:shadow-md transition-shadow">
                   <div className="w-9 h-9 rounded-full bg-[#DCFCE7] border border-[#BBF7D0] flex items-center justify-center shrink-0 shadow-2xs">
                     <div className="w-6 h-6 rounded-full bg-white flex items-center justify-center shadow-xs">
                       <Check className="w-3.5 h-3.5 text-[#16A34A] stroke-[3]" />
-                      </div>
                     </div>
+                  </div>
                   <div className="flex flex-col">
                     <span className="text-xs text-[#817773] font-medium leading-tight">Resolved stock</span>
                     <span className="font-hanken text-2xl sm:text-3xl font-bold text-[#15803D] mt-0.5 leading-none">
                       {stockStats.resolvedStock}
                     </span>
-                    </div>
                   </div>
+                </div>
 
                 {/* Stat 4: Quality Issues */}
                 <div
@@ -4405,19 +4803,19 @@ export const KitchenPortal = () => {
                     <div className="w-9 h-9 rounded-full bg-[#F3E8FF] border border-[#E9D5FF] flex items-center justify-center shrink-0 shadow-2xs">
                       <div className="w-6 h-6 rounded-full bg-white flex items-center justify-center shadow-xs">
                         <Award className="w-3.5 h-3.5 text-[#7E22CE]" />
-                        </div>
                       </div>
+                    </div>
                     <div className="flex flex-col">
                       <span className="text-xs text-[#817773] font-medium leading-tight">Quality Issues</span>
                       <span className="font-hanken text-2xl sm:text-3xl font-bold text-[#7E22CE] mt-0.5 leading-none">
                         {stockStats.qualityIssues}
                       </span>
-                      </div>
                     </div>
-                  <ChevronRight className="w-5 h-5 text-[#817773] group-hover:translate-x-1 transition-transform shrink-0" />
                   </div>
-
+                  <ChevronRight className="w-5 h-5 text-[#817773] group-hover:translate-x-1 transition-transform shrink-0" />
                 </div>
+
+              </div>
 
               {/* 2. INGREDIENT STOCK OVERVIEW CARD WITH BURGUNDY BANNER */}
               <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-xs overflow-hidden">
@@ -4429,7 +4827,7 @@ export const KitchenPortal = () => {
                     <h3 className="font-hanken font-bold text-base sm:text-lg tracking-wide text-white">
                       Ingredient Stock Overview
                     </h3>
-                    </div>
+                  </div>
 
                   <div className="flex items-center gap-3 w-full md:w-auto">
                     {/* Search Input */}
@@ -4445,7 +4843,7 @@ export const KitchenPortal = () => {
                         placeholder="Search ingredient..."
                         className="w-full bg-white text-[#3C3031] rounded-full pl-9 pr-4 py-1.5 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-2 focus:ring-[#D94B68] shadow-inner"
                       />
-                      </div>
+                    </div>
 
                     {/* Report Issue Button */}
                     <button
@@ -4456,12 +4854,12 @@ export const KitchenPortal = () => {
                       <AlertTriangle className="w-3.5 h-3.5 text-white" />
                       <span>Report Issue</span>
                     </button>
-                    </div>
                   </div>
+                </div>
 
                 {/* Table */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse table-fixed">
+                  <table className="w-full text-left border-collapse table-fixed min-w-[720px]">
                     <thead>
                       <tr className="bg-[#F8F4F2] text-[#B5662C] border-b border-[#EAE3DF] text-xs sm:text-[13px] font-bold select-none">
                         <th className="w-[24%] py-3.5 px-4 font-bold whitespace-nowrap text-left">Ingredient Name</th>
@@ -4504,7 +4902,7 @@ export const KitchenPortal = () => {
                                     <Eye className="w-3.5 h-3.5" />
                                     <span>View</span>
                                   </button>
-                                  </div>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -4512,14 +4910,10 @@ export const KitchenPortal = () => {
                       )}
                     </tbody>
                   </table>
-                  </div>
+                </div>
 
                 {/* Pagination Footer */}
-                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#817773] select-none">
-                  <div>
-                    Showing <strong className="text-[#3C3031]">{currentStockItems.length > 0 ? (stockCurrentPage - 1) * stockItemsPerPage + 1 : 0}–{Math.min(stockCurrentPage * stockItemsPerPage, filteredStockItems.length)}</strong> of <strong className="text-[#3C3031]">{filteredStockItems.length}</strong> items
-                    </div>
-
+                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-end gap-3 text-xs text-[#817773] select-none">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -4550,10 +4944,10 @@ export const KitchenPortal = () => {
                     >
                       ›
                     </button>
-                    </div>
                   </div>
-
                 </div>
+
+              </div>
 
               {/* 3. STOCK REQUESTS & ISSUES CARD (MATCHING USER REFERENCE IMAGE EXACTLY) */}
               <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-xs overflow-hidden mt-6">
@@ -4565,7 +4959,7 @@ export const KitchenPortal = () => {
                     <h3 className="font-hanken font-bold text-base sm:text-lg tracking-wide text-white">
                       Stock Requests & Issues
                     </h3>
-                    </div>
+                  </div>
 
                   <div className="flex items-center gap-3 w-full md:w-auto">
                     {/* Search Input */}
@@ -4581,7 +4975,7 @@ export const KitchenPortal = () => {
                         placeholder="Search request or ingredient..."
                         className="w-full bg-white text-[#3C3031] rounded-full pl-9 pr-4 py-1.5 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-2 focus:ring-[#D94B68] shadow-inner"
                       />
-                      </div>
+                    </div>
 
                     {/* + Raise Stock Request Button (Dispatches to Manager & Admin directly) */}
                     <button
@@ -4607,21 +5001,21 @@ export const KitchenPortal = () => {
                       <Plus className="w-4 h-4 text-[#B5662C]" />
                       <span>Raise Stock Request</span>
                     </button>
-                    </div>
                   </div>
+                </div>
 
                 {/* Table */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[750px]">
+                  <table className="w-full text-left border-collapse min-w-[820px]">
                     <thead>
                       <tr className="bg-[#F8FAFC] border-b border-[#EAE3DF] text-xs font-semibold text-[#817773]">
-                        <th className="py-3.5 px-6 font-semibold">Ingredient</th>
-                        <th className="py-3.5 px-6 font-semibold">Required Quantity</th>
-                        <th className="py-3.5 px-6 font-semibold">Current Stock</th>
-                        <th className="py-3.5 px-6 font-semibold">Priority</th>
-                        <th className="py-3.5 px-6 font-semibold">Requested By</th>
-                        <th className="py-3.5 px-6 font-semibold">Status</th>
-                        <th className="py-3.5 px-6 font-semibold text-center">Action</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Ingredient</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Required Quantity</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Current Stock</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Priority</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Requested By</th>
+                        <th className="py-3.5 px-6 font-semibold whitespace-nowrap">Status</th>
+                        <th className="py-3.5 px-6 font-semibold text-center whitespace-nowrap">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F1F5F9] text-xs sm:text-sm">
@@ -4665,21 +5059,17 @@ export const KitchenPortal = () => {
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>View</span>
                                 </button>
-                                </div>
+                              </div>
                             </td>
                           </tr>
                         ))
                       )}
                     </tbody>
                   </table>
-                  </div>
+                </div>
 
                 {/* Pagination Footer */}
-                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#817773] select-none">
-                  <div>
-                    Showing <strong className="text-[#3C3031]">{filteredStockRequests.length > 0 ? (stockRequestPage - 1) * stockRequestPerPage + 1 : 0}–{Math.min(stockRequestPage * stockRequestPerPage, filteredStockRequests.length)}</strong> of <strong className="text-[#3C3031]">{filteredStockRequests.length}</strong> requests
-                    </div>
-
+                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-end gap-3 text-xs text-[#817773] select-none">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -4710,10 +5100,10 @@ export const KitchenPortal = () => {
                     >
                       ›
                     </button>
-                    </div>
                   </div>
-
                 </div>
+
+              </div>
 
               {/* 4. "INGREDIENT DETAILS & STOCK UPDATE" MODAL */}
               {selectedIngredientView && (
@@ -4725,7 +5115,7 @@ export const KitchenPortal = () => {
                       <div className="flex items-center gap-2.5">
                         <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center">
                           <Boxes className="w-5 h-5 text-white" />
-                          </div>
+                        </div>
                         <div>
                           <h3 className="font-hanken font-bold text-base text-white">
                             Ingredient Stock Details
@@ -4733,8 +5123,8 @@ export const KitchenPortal = () => {
                           <p className="text-xs text-white/80">
                             {ingredientEditForm.name} • ID: {ingredientEditForm.id}
                           </p>
-                          </div>
                         </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSelectedIngredientView(null)}
@@ -4742,7 +5132,7 @@ export const KitchenPortal = () => {
                       >
                         <X className="w-5 h-5" />
                       </button>
-                      </div>
+                    </div>
 
                     <div className="overflow-y-auto flex-1">
                       {ingredientUpdateSuccess ? (
@@ -4750,7 +5140,7 @@ export const KitchenPortal = () => {
                         <div className="p-8 text-center space-y-4 animate-in fade-in zoom-in duration-200">
                           <div className="w-16 h-16 rounded-full bg-[#DCFCE7] border-4 border-[#BBF7D0] flex items-center justify-center mx-auto text-[#16A34A] shadow-sm">
                             <CheckCircle2 className="w-8 h-8" />
-                            </div>
+                          </div>
                           <div className="space-y-1">
                             <h4 className="font-hanken text-lg font-bold text-[#3C3031]">
                               Stock Updated Successfully!
@@ -4758,8 +5148,8 @@ export const KitchenPortal = () => {
                             <p className="text-xs text-[#817773] max-w-xs mx-auto">
                               Changes for <strong className="text-[#3C3031]">{ingredientEditForm.name}</strong> have been saved to the inventory.
                             </p>
-                            </div>
                           </div>
+                        </div>
                       ) : (
                         <form onSubmit={handleSaveIngredientUpdate} className="p-6 space-y-4">
 
@@ -4768,224 +5158,264 @@ export const KitchenPortal = () => {
                             <div className="flex items-center justify-between">
                               <span className="text-[#817773] font-medium">Item Code / ID:</span>
                               <span className="font-mono font-bold text-[#B5662C]">{ingredientEditForm.id}</span>
-                              </div>
+                            </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-[#817773] font-medium">Current Stock Health:</span>
+                              <span className="text-[#817773] font-medium">Status:</span>
                               <div>
-                                {parseFloat(ingredientEditForm.availableQty) <= 0 ? (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
-                                    ✕ Out of Stock
-                                  </span>
-                                ) : parseFloat(ingredientEditForm.availableQty) < parseFloat(ingredientEditForm.minStock) ? (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A]">
-                                    ⚠️ Low Stock
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#16A34A] border border-[#BBF7D0]">
-                                    ✓ Available
-                                  </span>
-                                )}
-                                </div>
+                                {(() => {
+                                  const latestIssue = selectedIngredientView?.reportedIssue || stockRequests.find(
+                                    (req) => String(req.ingredient || '').trim().toLowerCase() === String(ingredientEditForm.name || '').trim().toLowerCase()
+                                  );
+                                  const issueStatus = latestIssue?.status || 'Pending';
+                                  const isResolved = String(issueStatus).toLowerCase() === 'resolved';
+                                  return isResolved ? (
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#16A34A] border border-[#BBF7D0]">
+                                      ✓ Resolved
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A]">
+                                      {issueStatus}
+                                    </span>
+                                  );
+                                })()}
                               </div>
+                            </div>
                             <div className="pt-1.5 border-t border-[#EAE3DF]/80 flex items-center justify-between text-[#817773]">
                               <span>Available: <strong className="text-[#3C3031] font-mono">{ingredientEditForm.availableQty} {ingredientEditForm.unit}</strong></span>
                               <span>Required: <strong className="text-[#3C3031] font-mono">{ingredientEditForm.minStock} {ingredientEditForm.unit}</strong></span>
+                            </div>
+                          </div>
+
+                          {(() => {
+                            const directIssue = selectedIngredientView?.reportedIssue ? [selectedIngredientView.reportedIssue] : [];
+                            const matchingIssues = directIssue.length > 0 ? directIssue : stockRequests.filter(
+                              (req) => String(req.ingredient || '').trim().toLowerCase() === String(ingredientEditForm.name || '').trim().toLowerCase()
+                            );
+                            if (!matchingIssues.length) {
+                              return (
+                                <div className="p-5 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF] text-center text-xs text-[#817773]">
+                                  No stock issue reported for <strong className="text-[#3C3031]">{ingredientEditForm.name}</strong> yet.
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                                {matchingIssues.map((issue) => (
+                                  <div key={issue.id} className="p-4 rounded-2xl bg-[#FFF8F3] border border-[#F2D5BF] space-y-3 text-xs">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                      <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF]">
+                                        <p className="text-[11px] text-[#817773]">Issue Type</p>
+                                        <p className="font-bold text-[#3C3031] mt-0.5">{issue.issueType || issue.priority || 'Other'}</p>
+                                      </div>
+                                      <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF]">
+                                        <p className="text-[11px] text-[#817773]">Ingredient Name</p>
+                                        <p className="font-bold text-[#3C3031] mt-0.5">{issue.ingredient || ingredientEditForm.name}</p>
+                                      </div>
+                                      <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF]">
+                                        <p className="text-[11px] text-[#817773]">Available Quantity</p>
+                                        <p className="font-bold text-[#3C3031] mt-0.5">{issue.currentStock || `${ingredientEditForm.availableQty} ${ingredientEditForm.unit}`}</p>
+                                      </div>
+                                      <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF]">
+                                        <p className="text-[11px] text-[#817773]">Required Quantity</p>
+                                        <p className="font-bold text-[#3C3031] mt-0.5">{issue.requiredQty || `${ingredientEditForm.minStock} ${ingredientEditForm.unit}`}</p>
+                                      </div>
+                                    </div>
+                                    <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF]">
+                                      <p className="text-[11px] text-[#817773]">Description</p>
+                                      <p className="text-[#3C3031] mt-0.5">{issue.notes || '—'}</p>
+                                    </div>
+                                    {issue.image && (
+                                      <div className="p-2.5 rounded-xl bg-white border border-[#EAE3DF] space-y-1">
+                                        <p className="text-[11px] text-[#817773]">Uploaded Image URL</p>
+                                        <a
+                                          href={issue.image}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          onClick={(e) => {
+                                            if (String(issue.image).startsWith('data:')) {
+                                              e.preventDefault();
+                                              const win = window.open('', '_blank');
+                                              if (win) {
+                                                win.document.write(`<html><body style="margin:0;display:flex;align-items:center;justify-content:center;background:#111;"><img src="${issue.image}" style="max-width:100%;max-height:100vh;" /></body></html>`);
+                                                win.document.close();
+                                              }
+                                            }
+                                          }}
+                                          className="block truncate text-[11px] font-semibold text-[#B5662C] underline cursor-pointer"
+                                        >
+                                          {issue.image}
+                                        </a>
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
+
+                          {false && (<>
+                            {/* Form Section Header */}
+                            <div className="flex items-center gap-2 pt-1">
+                              <span className="h-px bg-[#EAE3DF] flex-1"></span>
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#B5662C] px-2.5 bg-[#FDE8EC] rounded-full py-0.5">
+                                Update Stock & Parameters
+                              </span>
+                              <span className="h-px bg-[#EAE3DF] flex-1"></span>
+                            </div>
+
+                            {/* Row 1: Ingredient Name & Category */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Ingredient Name <span className="text-[#DC2626]">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={ingredientEditForm.name}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, name: e.target.value }))}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Category <span className="text-[#DC2626]">*</span>
+                                </label>
+                                <select
+                                  value={ingredientEditForm.category}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, category: e.target.value }))}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                >
+                                  <option value="Vegetables">Vegetables</option>
+                                  <option value="Dairy">Dairy</option>
+                                  <option value="Grains">Grains</option>
+                                  <option value="Produce">Produce</option>
+                                  <option value="Meat & Poultry">Meat & Poultry</option>
+                                  <option value="Spices & Seasoning">Spices & Seasoning</option>
+                                  <option value="Bakery">Bakery</option>
+                                  <option value="Beverages">Beverages</option>
+                                </select>
                               </div>
                             </div>
 
-                          {/* Form Section Header */}
-                          <div className="flex items-center gap-2 pt-1">
-                            <span className="h-px bg-[#EAE3DF] flex-1"></span>
-                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#B5662C] px-2.5 bg-[#FDE8EC] rounded-full py-0.5">
-                              Update Stock & Parameters
-                            </span>
-                            <span className="h-px bg-[#EAE3DF] flex-1"></span>
+                            {/* Row 2: Available Quantity, Required Quantity & Unit */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1 flex items-center justify-between">
+                                  <span>Available Qty</span>
+                                  <span className="text-[10px] text-[#817773] font-normal">Max 6</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={6}
+                                  required
+                                  value={ingredientEditForm.availableQty}
+                                  onChange={(e) => {
+                                    const filtered = e.target.value.replace(/[^a-zA-Z0-9\s.]/g, '').slice(0, 6);
+                                    setIngredientEditForm(prev => ({ ...prev, availableQty: filtered }));
+                                  }}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Required Qty <span className="text-[#DC2626]">*</span>
+                                </label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  required
+                                  value={ingredientEditForm.minStock}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, minStock: e.target.value }))}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Unit
+                                </label>
+                                <select
+                                  value={ingredientEditForm.unit}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, unit: e.target.value }))}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-2.5 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                >
+                                  <option value="Kg">Kg</option>
+                                  <option value="Litre">Litre</option>
+                                  <option value="Grams">Grams</option>
+                                  <option value="Packs">Packs</option>
+                                  <option value="Units">Units</option>
+                                </select>
+                              </div>
                             </div>
 
-                          {/* Row 1: Ingredient Name & Category */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            {/* Row 3: Storage Location & Station Assignment */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Storage Location
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ingredientEditForm.location}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, location: e.target.value }))}
+                                  placeholder="Walk-in Cooler Shelf A"
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-[#3C3031] mb-1">
+                                  Primary Kitchen Station
+                                </label>
+                                <select
+                                  value={ingredientEditForm.station}
+                                  onChange={(e) => setIngredientEditForm(prev => ({ ...prev, station: e.target.value }))}
+                                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                                >
+                                  <option value="Main Course">Main Course</option>
+                                  <option value="Pizza & Pasta Station">Pizza & Pasta Station</option>
+                                  <option value="Starter Station">Starter Station</option>
+                                  <option value="Grill & Roasts">Grill & Roasts</option>
+                                  <option value="Bakery & Pastas">Bakery & Pastas</option>
+                                  <option value="Beverage & Dessert">Beverage & Dessert</option>
+                                  <option value="All Stations">All Stations</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            {/* Row 4: Chef Remarks */}
                             <div>
                               <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Ingredient Name <span className="text-[#DC2626]">*</span>
+                                Stock Remarks / Inspection Notes
                               </label>
-                              <input
-                                type="text"
-                                required
-                                value={ingredientEditForm.name}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, name: e.target.value }))}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                              <textarea
+                                rows={2}
+                                value={ingredientEditForm.notes}
+                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, notes: e.target.value }))}
+                                placeholder="Notes on freshness, vendor quality, or re-count observations..."
+                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
                               />
-                              </div>
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Category <span className="text-[#DC2626]">*</span>
-                              </label>
-                              <select
-                                value={ingredientEditForm.category}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, category: e.target.value }))}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              >
-                                <option value="Vegetables">Vegetables</option>
-                                <option value="Dairy">Dairy</option>
-                                <option value="Grains">Grains</option>
-                                <option value="Produce">Produce</option>
-                                <option value="Meat & Poultry">Meat & Poultry</option>
-                                <option value="Spices & Seasoning">Spices & Seasoning</option>
-                                <option value="Bakery">Bakery</option>
-                                <option value="Beverages">Beverages</option>
-                              </select>
-                              </div>
                             </div>
 
-                          {/* Row 2: Available Quantity, Required Quantity & Unit */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1 flex items-center justify-between">
-                                <span>Available Qty</span>
-                                <span className="text-[10px] text-[#817773] font-normal">Max 6</span>
-                              </label>
-                              <input
-                                type="text"
-                                maxLength={6}
-                                required
-                                value={ingredientEditForm.availableQty}
-                                onChange={(e) => {
-                                  const filtered = e.target.value.replace(/[^a-zA-Z0-9\s.]/g, '').slice(0, 6);
-                                  setIngredientEditForm(prev => ({ ...prev, availableQty: filtered }));
-                                }}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              />
-                              </div>
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Required Qty <span className="text-[#DC2626]">*</span>
-                              </label>
-                              <input
-                                type="number"
-                                step="any"
-                                min="0"
-                                required
-                                value={ingredientEditForm.minStock}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, minStock: e.target.value }))}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              />
-                              </div>
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Unit
-                              </label>
-                              <select
-                                value={ingredientEditForm.unit}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, unit: e.target.value }))}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-2.5 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              >
-                                <option value="Kg">Kg</option>
-                                <option value="Litre">Litre</option>
-                                <option value="Grams">Grams</option>
-                                <option value="Packs">Packs</option>
-                                <option value="Units">Units</option>
-                              </select>
-                              </div>
-                            </div>
-
-                          {/* Row 3: Storage Location & Station Assignment */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Storage Location
-                              </label>
-                              <input
-                                type="text"
-                                value={ingredientEditForm.location}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, location: e.target.value }))}
-                                placeholder="Walk-in Cooler Shelf A"
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              />
-                              </div>
-                            <div>
-                              <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                                Primary Kitchen Station
-                              </label>
-                              <select
-                                value={ingredientEditForm.station}
-                                onChange={(e) => setIngredientEditForm(prev => ({ ...prev, station: e.target.value }))}
-                                className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                              >
-                                <option value="Main Course">Main Course</option>
-                                <option value="Pizza & Pasta Station">Pizza & Pasta Station</option>
-                                <option value="Starter Station">Starter Station</option>
-                                <option value="Grill & Roasts">Grill & Roasts</option>
-                                <option value="Bakery & Pastas">Bakery & Pastas</option>
-                                <option value="Beverage & Dessert">Beverage & Dessert</option>
-                                <option value="All Stations">All Stations</option>
-                              </select>
-                              </div>
-                            </div>
-
-                          {/* Row 4: Chef Remarks */}
-                          <div>
-                            <label className="block text-xs font-bold text-[#3C3031] mb-1">
-                              Stock Remarks / Inspection Notes
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={ingredientEditForm.notes}
-                              onChange={(e) => setIngredientEditForm(prev => ({ ...prev, notes: e.target.value }))}
-                              placeholder="Notes on freshness, vendor quality, or re-count observations..."
-                              className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
-                            />
-                            </div>
+                          </>)}
 
                           {/* Modal Actions */}
-                          <div className="flex items-center justify-between pt-3 border-t border-[#EAE3DF]">
+                          <div className="flex items-center justify-end pt-3 border-t border-[#EAE3DF]">
                             <button
                               type="button"
-                              onClick={() => {
-                                const current = ingredientEditForm;
-                                setSelectedIngredientView(null);
-                                setRaiseStockForm({
-                                  ingredient: current.name,
-                                  requiredQty: String(current.minStock || '10.0'),
-                                  unit: current.unit || 'Kg',
-                                  currentStock: String(current.availableQty || '0.0'),
-                                  priority: 'High',
-                                  requestedBy: 'Chef Rahul',
-                                  department: current.station || 'Main Course',
-                                  notes: `Low stock requisition for ${current.name}.`
-                                });
-                                setRaiseStockDropdownOpen(false);
-                                setRaiseStockModalOpen(true);
-                              }}
-                              className="text-xs font-bold text-[#B5662C] hover:underline flex items-center gap-1 cursor-pointer"
+                              onClick={() => setSelectedIngredientView(null)}
+                              className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs py-2 px-5 rounded-xl cursor-pointer transition-colors"
                             >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Raise Stock Request</span>
+                              Close
                             </button>
-
-                            <div className="flex items-center gap-2.5">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedIngredientView(null)}
-                                className="bg-white hover:bg-[#F8F4F2] text-[#3C3031] border border-[#D1D5DB] font-semibold text-xs py-2 px-4 rounded-xl cursor-pointer transition-colors"
-                              >
-                                Close
-                              </button>
-                              <button
-                                type="submit"
-                                className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs py-2 px-5 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-                              >
-                                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                <span>Save Changes</span>
-                              </button>
-                              </div>
-                            </div>
+                          </div>
 
                         </form>
                       )}
-                      </div>
-
                     </div>
+
                   </div>
+                </div>
               )}
 
               {/* 5. "VIEW STOCK REQUEST DETAILS" MODAL */}
@@ -4999,8 +5429,8 @@ export const KitchenPortal = () => {
                         <div>
                           <h3 className="font-hanken font-bold text-base text-white">Stock Request Details</h3>
                           <p className="text-xs text-white/80">{selectedStockRequest.id} • {selectedStockRequest.requestedAt}</p>
-                          </div>
                         </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSelectedStockRequest(null)}
@@ -5008,7 +5438,7 @@ export const KitchenPortal = () => {
                       >
                         <X className="w-5 h-5" />
                       </button>
-                      </div>
+                    </div>
 
                     {/* Content */}
                     <div className="p-6 overflow-y-auto space-y-4 text-xs sm:text-sm">
@@ -5016,34 +5446,34 @@ export const KitchenPortal = () => {
                         <div className="flex items-center justify-between">
                           <span className="text-[#817773] font-medium">Ingredient:</span>
                           <span className="font-bold text-[#1E293B] text-base">{selectedStockRequest.ingredient}</span>
-                          </div>
+                        </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[#817773] font-medium">Required Quantity:</span>
                           <span className="font-mono font-bold text-[#3C3031]">{typeof selectedStockRequest.requiredQty === 'number' ? `${selectedStockRequest.requiredQty.toFixed(1)} ${selectedStockRequest.unit || 'Kg'}` : selectedStockRequest.requiredQty}</span>
-                          </div>
+                        </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[#817773] font-medium">Current In Stock:</span>
                           <span className="font-mono text-[#817773]">{typeof selectedStockRequest.currentStock === 'number' ? `${selectedStockRequest.currentStock.toFixed(1)} ${selectedStockRequest.unit || 'Kg'}` : selectedStockRequest.currentStock}</span>
-                          </div>
+                        </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[#817773] font-medium">Priority:</span>
                           <div>{renderPriorityBadge(selectedStockRequest.priority)}</div>
-                          </div>
+                        </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[#817773] font-medium">Requested By:</span>
                           <span className="font-semibold text-[#3C3031]">{selectedStockRequest.requestedBy}</span>
-                          </div>
+                        </div>
                         <div className="flex items-center justify-between pt-1 border-t border-[#EAE3DF]/80">
                           <span className="text-[#817773] font-medium">Current Status:</span>
                           <div>{renderRequestStatusBadge(selectedStockRequest.status)}</div>
-                          </div>
                         </div>
+                      </div>
 
                       {selectedStockRequest.notes && (
                         <div className="p-3.5 bg-white rounded-xl border border-[#EAE3DF]">
                           <span className="text-xs font-bold text-[#817773] uppercase tracking-wider block mb-1">Notes / Instructions:</span>
                           <p className="text-xs text-[#3C3031] leading-relaxed">{selectedStockRequest.notes}</p>
-                          </div>
+                        </div>
                       )}
 
                       {/* Modal Action Buttons */}
@@ -5067,13 +5497,13 @@ export const KitchenPortal = () => {
                             Mark Resolved
                           </button>
                         )}
-                        </div>
                       </div>
                     </div>
                   </div>
+                </div>
               )}
 
-              </div>
+            </div>
           )}
 
           {/* ----------------------------------------------------
@@ -5089,55 +5519,55 @@ export const KitchenPortal = () => {
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] p-4 sm:p-5 shadow-xs flex items-center gap-4 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-default select-none min-h-[96px] min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF] flex items-center justify-center text-[#B5662C] shrink-0 shadow-2xs">
                     <Users className="w-5 h-5 text-[#B5662C]" />
-                    </div>
+                  </div>
                   <div className="min-w-0">
                     <p className="text-xs sm:text-[13px] font-semibold text-[#817773] truncate">Total Staff</p>
                     <h3 className="font-hanken text-2xl sm:text-3xl font-bold text-[#3C3031] mt-1 tracking-tight leading-none">
                       {staffStats.total}
                     </h3>
-                    </div>
                   </div>
+                </div>
 
                 {/* On Duty (20) */}
                 <div className="bg-[#F0FDF4] rounded-2xl border border-[#DCFCE7] p-4 sm:p-5 shadow-xs flex items-center gap-4 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-default select-none min-h-[96px] min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-white border border-[#DCFCE7] flex items-center justify-center text-[#16A34A] shrink-0 shadow-2xs">
                     <CheckCircle2 className="w-5 h-5 text-[#16A34A]" />
-                    </div>
+                  </div>
                   <div className="min-w-0">
                     <p className="text-xs sm:text-[13px] font-semibold text-[#15803D] truncate">On Duty</p>
                     <h3 className="font-hanken text-2xl sm:text-3xl font-bold text-[#16A34A] mt-1 tracking-tight leading-none">
                       {staffStats.onDuty}
                     </h3>
-                    </div>
                   </div>
+                </div>
 
                 {/* On Leave (2) */}
                 <div className="bg-[#EFF6FF] rounded-2xl border border-[#DBEAFE] p-4 sm:p-5 shadow-xs flex items-center gap-4 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-default select-none min-h-[96px] min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-white border border-[#DBEAFE] flex items-center justify-center text-[#2563EB] shrink-0 shadow-2xs">
                     <PauseCircle className="w-5 h-5 text-[#2563EB]" />
-                    </div>
+                  </div>
                   <div className="min-w-0">
                     <p className="text-xs sm:text-[13px] font-semibold text-[#1D4ED8] truncate">On Leave</p>
                     <h3 className="font-hanken text-2xl sm:text-3xl font-bold text-[#2563EB] mt-1 tracking-tight leading-none">
                       {staffStats.onLeave}
                     </h3>
-                    </div>
                   </div>
+                </div>
 
                 {/* Off Duty (2) */}
                 <div className="bg-[#FFF7ED] rounded-2xl border border-[#FFEDD5] p-4 sm:p-5 shadow-xs flex items-center gap-4 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-default select-none min-h-[96px] min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-white border border-[#FFEDD5] flex items-center justify-center text-[#EA580C] shrink-0 shadow-2xs">
                     <DoorOpen className="w-5 h-5 text-[#EA580C]" />
-                    </div>
+                  </div>
                   <div className="min-w-0">
                     <p className="text-xs sm:text-[13px] font-semibold text-[#C2410C] truncate">Off Duty</p>
                     <h3 className="font-hanken text-2xl sm:text-3xl font-bold text-[#EA580C] mt-1 tracking-tight leading-none">
                       {staffStats.offDuty}
                     </h3>
-                    </div>
                   </div>
-
                 </div>
+
+              </div>
 
               {/* 2. STAFF DETAILS SECTION */}
               <div className="space-y-3 w-full min-w-0">
@@ -5147,7 +5577,7 @@ export const KitchenPortal = () => {
                   <div className="inline-flex items-center gap-2 bg-[#B5662C] text-white px-4 py-2 rounded-xl font-bold text-xs sm:text-sm shadow-xs select-none self-start lg:self-auto shrink-0">
                     <Users className="w-4 h-4 shrink-0" />
                     <span>Staff Details</span>
-                    </div>
+                  </div>
 
                   {/* Right Filters & Search */}
                   <div ref={staffFilterRef} className="flex flex-wrap items-center gap-2 sm:gap-2.5 w-full lg:w-auto min-w-0">
@@ -5168,11 +5598,10 @@ export const KitchenPortal = () => {
                       <button
                         type="button"
                         onClick={() => setStaffActiveDropdown(prev => prev === 'designation' ? null : 'designation')}
-                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${
-                          designationFilter !== 'All'
-                            ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
-                            : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
-                        }`}
+                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${designationFilter !== 'All'
+                          ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
+                          : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
+                          }`}
                       >
                         <span>{designationFilter === 'All' ? 'Designation' : designationFilter}</span>
                         <ChevronDown className={`w-4 h-4 text-[#817773] absolute right-2.5 top-1/2 -translate-y-1/2 transition-transform duration-150 ${staffActiveDropdown === 'designation' ? 'rotate-180' : ''}`} />
@@ -5189,11 +5618,10 @@ export const KitchenPortal = () => {
                                 setStaffCurrentPage(1);
                                 setStaffActiveDropdown(null);
                               }}
-                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between ${
-                                designationFilter === item
-                                  ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
-                                  : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
-                              }`}
+                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between ${designationFilter === item
+                                ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
+                                : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
+                                }`}
                             >
                               <span>{item}</span>
                               {designationFilter === item && <Check className="w-3.5 h-3.5 text-[#B5662C]" />}
@@ -5208,11 +5636,10 @@ export const KitchenPortal = () => {
                       <button
                         type="button"
                         onClick={() => setStaffActiveDropdown(prev => prev === 'station' ? null : 'station')}
-                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${
-                          stationFilter !== 'All'
-                            ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
-                            : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
-                        }`}
+                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${stationFilter !== 'All'
+                          ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
+                          : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
+                          }`}
                       >
                         <span>{stationFilter === 'All' ? 'Station' : stationFilter}</span>
                         <ChevronDown className={`w-4 h-4 text-[#817773] absolute right-2.5 top-1/2 -translate-y-1/2 transition-transform duration-150 ${staffActiveDropdown === 'station' ? 'rotate-180' : ''}`} />
@@ -5238,11 +5665,10 @@ export const KitchenPortal = () => {
                                 setStaffCurrentPage(1);
                                 setStaffActiveDropdown(null);
                               }}
-                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between whitespace-nowrap ${
-                                stationFilter === item
-                                  ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
-                                  : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
-                              }`}
+                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between whitespace-nowrap ${stationFilter === item
+                                ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
+                                : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
+                                }`}
                             >
                               <span>{item}</span>
                               {stationFilter === item && <Check className="w-3.5 h-3.5 text-[#B5662C] shrink-0" />}
@@ -5257,11 +5683,10 @@ export const KitchenPortal = () => {
                       <button
                         type="button"
                         onClick={() => setStaffActiveDropdown(prev => prev === 'status' ? null : 'status')}
-                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${
-                          statusFilter !== 'All'
-                            ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
-                            : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
-                        }`}
+                        className={`bg-white border rounded-xl pl-3.5 pr-8 py-2 text-xs sm:text-sm font-semibold shadow-2xs cursor-pointer select-none transition-colors relative flex items-center gap-2 ${statusFilter !== 'All'
+                          ? 'border-[#B5662C] text-[#B5662C] bg-[#FCF3EB]/40'
+                          : 'border-[#EAE3DF] text-[#3C3031] hover:border-[#B5662C]'
+                          }`}
                       >
                         <span>{statusFilter === 'All' ? 'Status' : statusFilter}</span>
                         <ChevronDown className={`w-4 h-4 text-[#817773] absolute right-2.5 top-1/2 -translate-y-1/2 transition-transform duration-150 ${staffActiveDropdown === 'status' ? 'rotate-180' : ''}`} />
@@ -5278,11 +5703,10 @@ export const KitchenPortal = () => {
                                 setStaffCurrentPage(1);
                                 setStaffActiveDropdown(null);
                               }}
-                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between ${
-                                statusFilter === item
-                                  ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
-                                  : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
-                              }`}
+                              className={`w-full text-left px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors flex items-center justify-between ${statusFilter === item
+                                ? 'bg-[#FCF3EB] text-[#B5662C] font-bold'
+                                : 'text-[#3C3031] hover:bg-[#F8F4F2] hover:text-[#B5662C]'
+                                }`}
                             >
                               <span>{item}</span>
                               {statusFilter === item && <Check className="w-3.5 h-3.5 text-[#B5662C]" />}
@@ -5309,7 +5733,7 @@ export const KitchenPortal = () => {
                       <span>Reset</span>
                     </button>
                   </div>
-                  </div>
+                </div>
 
                 {/* Staff Details Table Container */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-xs overflow-hidden w-full min-w-0">
@@ -5343,15 +5767,41 @@ export const KitchenPortal = () => {
                               <td className="py-3.5 px-2.5 sm:px-3 font-bold text-xs sm:text-[13px] text-[#3C3031] whitespace-nowrap">{staff.name}</td>
                               <td className="py-3.5 px-2 sm:px-2.5 font-mono font-bold text-xs sm:text-[13px] text-[#B5662C] whitespace-nowrap">
                                 <span className="bg-[#EAE3DF]/50 border border-[#EAE3DF] px-2 py-0.5 rounded-full inline-block">
-                                  {staff.id}
+                                  {staff.employeeId || staff.id}
                                 </span>
                               </td>
                               <td className="py-3.5 px-2.5 sm:px-3 font-semibold text-xs sm:text-[13px] text-[#3C3031] whitespace-nowrap">{staff.contact}</td>
                               <td className="py-3.5 px-2.5 sm:px-3 text-xs sm:text-[13px] font-medium text-[#B5662C] whitespace-nowrap">{staff.email}</td>
                               <td className="py-3.5 px-2 sm:px-2.5 font-bold text-xs sm:text-[13px] text-[#3C3031] whitespace-nowrap">{staff.designation}</td>
                               <td className="py-3.5 px-2 sm:px-2.5 font-semibold text-xs sm:text-[13px] text-[#B5662C] whitespace-nowrap">{staff.station}</td>
-                              <td className="py-3.5 px-2 sm:px-2.5 font-semibold text-xs sm:text-[13px] text-[#3C3031] whitespace-nowrap">{staff.shiftName}</td>
-                              <td className="py-3.5 px-2.5 sm:px-3 font-medium text-xs sm:text-[13px] text-[#817773] whitespace-nowrap">{staff.shiftTime}</td>
+                              <td className="py-3.5 px-2 sm:px-2.5 font-semibold text-xs sm:text-[13px] text-[#3C3031] whitespace-nowrap">
+                                {(() => {
+                                  const rawTime = String(staff.shiftTime || '');
+                                  if (rawTime.includes('|')) {
+                                    const [left = '', right = ''] = rawTime.split('|');
+                                    const m1 = left.match(/\(([^)]+)\)/)?.[1] || staff.shiftName;
+                                    const m2 = right.match(/\(([^)]+)\)/)?.[1];
+                                    return (
+                                      <div className="space-y-0.5 leading-snug">
+                                        <div>{m1}</div>
+                                        {m2 && <div>{m2}</div>}
+                                      </div>
+                                    );
+                                  }
+                                  return staff.shiftName;
+                                })()}
+                              </td>
+                              <td className="py-3.5 px-2.5 sm:px-3 font-medium text-xs sm:text-[13px] text-[#817773] whitespace-nowrap">
+                                {String(staff.shiftTime || '').includes('|') ? (
+                                  <div className="space-y-0.5 leading-snug">
+                                    {String(staff.shiftTime).split('|').map((part, idx) => (
+                                      <div key={idx}>{part.trim()}</div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  staff.shiftTime
+                                )}
+                              </td>
                               <td className="py-3.5 px-2.5 sm:px-3 text-center whitespace-nowrap min-w-[115px]">
                                 {staff.status === 'On Duty' && (
                                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#16A34A] bg-[#DCFCE7]/80 border border-[#BBF7D0] px-2.5 py-1 rounded-full whitespace-nowrap">
@@ -5387,14 +5837,10 @@ export const KitchenPortal = () => {
                         )}
                       </tbody>
                     </table>
-                    </div>
+                  </div>
 
                   {/* Pagination Footer matching reference */}
-                  <div className="px-5 py-3.5 border-t border-[#EAE3DF] flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-[#817773] bg-white">
-                    <div>
-                      Showing <span className="font-bold text-[#3C3031]">{filteredStaffList.length === 0 ? 0 : (staffCurrentPage - 1) * staffPerPage + 1}</span>–<span className="font-bold text-[#3C3031]">{Math.min(staffCurrentPage * staffPerPage, filteredStaffList.length)}</span> of <span className="font-bold text-[#3C3031]">{filteredStaffList.length}</span> Staff
-                      </div>
-
+                  <div className="px-5 py-3.5 border-t border-[#EAE3DF] flex flex-wrap items-center justify-end gap-3 text-xs sm:text-sm text-[#817773] bg-white">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -5433,10 +5879,10 @@ export const KitchenPortal = () => {
                       >
                         &gt;
                       </button>
-                      </div>
                     </div>
                   </div>
                 </div>
+              </div>
 
               {/* 3. STATION ASSIGNMENT OVERVIEW SECTION */}
               <div className="space-y-3 pt-2 w-full min-w-0">
@@ -5444,7 +5890,7 @@ export const KitchenPortal = () => {
                 <div className="inline-flex items-center gap-2 bg-[#B5662C] text-white px-4 py-2 rounded-xl font-bold text-xs sm:text-sm shadow-xs select-none">
                   <Building2 className="w-4 h-4 shrink-0" />
                   <span>Station Assignment Overview</span>
-                  </div>
+                </div>
 
                 {/* Station Table */}
                 <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-xs overflow-hidden w-full min-w-0">
@@ -5461,7 +5907,7 @@ export const KitchenPortal = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EAE3DF]/70">
-                        {stationList.map((stn) => (
+                        {computedStationList.map((stn) => (
                           <tr key={stn.id} className="hover:bg-[#F8F4F2] transition-colors text-[#3C3031]">
                             <td className="py-3.5 px-4 sm:px-6 text-center font-bold text-xs sm:text-[13px] text-[#3C3031]">{stn.station}</td>
                             <td className="py-3.5 px-4 sm:px-6 text-center font-semibold text-xs sm:text-[13px] text-[#3C3031]">{stn.assignedWork}</td>
@@ -5481,9 +5927,9 @@ export const KitchenPortal = () => {
                         ))}
                       </tbody>
                     </table>
-                    </div>
                   </div>
                 </div>
+              </div>
 
               {/* 4. MODAL: VIEW STAFF MEMBER DETAILS */}
               {selectedStaffMember && (
@@ -5497,7 +5943,7 @@ export const KitchenPortal = () => {
                         <h3 className="font-hanken font-bold text-lg sm:text-xl">
                           Staff Details - {selectedStaffMember.name}
                         </h3>
-                        </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSelectedStaffMember(null)}
@@ -5505,7 +5951,7 @@ export const KitchenPortal = () => {
                       >
                         <X className="w-5 h-5" />
                       </button>
-                      </div>
+                    </div>
 
                     {/* Modal Content */}
                     <div className="p-6 sm:p-7 space-y-5">
@@ -5515,8 +5961,8 @@ export const KitchenPortal = () => {
                         <div>
                           <h4 className="font-hanken text-xl sm:text-2xl font-bold text-[#3C3031]">{selectedStaffMember.name}</h4>
                           <p className="text-sm sm:text-[15px] text-[#B5662C] font-bold mt-1">{selectedStaffMember.designation} • {selectedStaffMember.station}</p>
-                          <p className="text-xs sm:text-sm font-mono text-[#817773] font-semibold mt-1 bg-white/80 px-2.5 py-0.5 rounded-full inline-block border border-[#EAE3DF]">{selectedStaffMember.id}</p>
-                          </div>
+                          <p className="text-xs sm:text-sm font-mono text-[#817773] font-semibold mt-1 bg-white/80 px-2.5 py-0.5 rounded-full inline-block border border-[#EAE3DF]">{selectedStaffMember.employeeId || selectedStaffMember.id}</p>
+                        </div>
                         <span className={`px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold border ${selectedStaffMember.status === 'On Duty'
                           ? 'bg-[#DCFCE7] text-[#15803D] border-[#BBF7D0]'
                           : selectedStaffMember.status === 'On Leave'
@@ -5525,35 +5971,43 @@ export const KitchenPortal = () => {
                           }`}>
                           ● {selectedStaffMember.status}
                         </span>
-                        </div>
+                      </div>
 
                       {/* Details Grid */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Contact Number</p>
                           <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.contact}</p>
-                          </div>
+                        </div>
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Email Address</p>
                           <p className="text-[#B5662C] text-sm sm:text-base font-bold mt-1 break-all">{selectedStaffMember.email}</p>
-                          </div>
+                        </div>
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Shift Schedule</p>
-                          <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.shiftName} ({selectedStaffMember.shiftTime})</p>
-                          </div>
+                          {String(selectedStaffMember.shiftTime || '').includes('|') ? (
+                            <div className="text-[#3C3031] text-sm sm:text-base font-bold mt-1 space-y-0.5">
+                              {String(selectedStaffMember.shiftTime).split('|').map((part, idx) => (
+                                <div key={idx}>{part.trim()}</div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.shiftName} ({selectedStaffMember.shiftTime})</p>
+                          )}
+                        </div>
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Assigned Station</p>
                           <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.station}</p>
-                          </div>
+                        </div>
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Culinary Specialty</p>
                           <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.specialty}</p>
-                          </div>
+                        </div>
                         <div className="p-4 rounded-2xl bg-[#F8F4F2] border border-[#EAE3DF]">
                           <p className="text-[#817773] text-xs sm:text-sm font-medium">Experience & Tenancy</p>
                           <p className="text-[#3C3031] text-sm sm:text-base font-bold mt-1">{selectedStaffMember.experience} (Joined {selectedStaffMember.joiningDate})</p>
-                          </div>
                         </div>
+                      </div>
 
                       {/* Modal Footer */}
                       <div className="pt-2 flex justify-end">
@@ -5564,11 +6018,11 @@ export const KitchenPortal = () => {
                         >
                           Close Details
                         </button>
-                        </div>
-
                       </div>
+
                     </div>
                   </div>
+                </div>
               )}
 
               {/* 5. MODAL: VIEW STATION STAFF BRIGADE (EXACT MATCH TO REFERENCE IMAGE 1 & 2) */}
@@ -5583,7 +6037,7 @@ export const KitchenPortal = () => {
                         <h3 className="font-hanken font-bold text-base sm:text-lg">
                           {selectedStationView.station} — Assigned Brigade
                         </h3>
-                        </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSelectedStationView(null)}
@@ -5591,7 +6045,7 @@ export const KitchenPortal = () => {
                       >
                         <X className="w-4 h-4" />
                       </button>
-                      </div>
+                    </div>
 
                     {/* Content */}
                     <div className="p-6 space-y-4">
@@ -5601,7 +6055,7 @@ export const KitchenPortal = () => {
                         <div>
                           <p className="text-xs text-[#817773] font-medium">Assigned Section</p>
                           <h4 className="font-hanken text-lg font-bold text-[#3C3031]">{selectedStationView.assignedWork}</h4>
-                          </div>
+                        </div>
                         <div className="flex items-center gap-3">
                           <span className="px-3.5 py-1 rounded-full text-xs font-semibold bg-[#FDE8EC] text-[#B5662C] border border-[#FCD2D9]">
                             Total: {selectedStationView.totalStaff} Staff
@@ -5609,8 +6063,8 @@ export const KitchenPortal = () => {
                           <span className="px-3.5 py-1 rounded-full text-xs font-semibold bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0]">
                             On Duty: {selectedStationView.onDuty}
                           </span>
-                          </div>
                         </div>
+                      </div>
 
                       {/* Station Staff List Table matching Image 1 exactly */}
                       <div className="border border-[#EAE3DF] rounded-2xl overflow-hidden shadow-2xs">
@@ -5623,55 +6077,71 @@ export const KitchenPortal = () => {
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Staff Name</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Employee ID</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Contact Number</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Email ID</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Designation</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Shift</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                                 <th className="py-3 px-4">
                                   <div className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                     <span>Status</span>
                                     <span className="text-[10px] opacity-75">❖</span>
-                                    </div>
+                                  </div>
                                 </th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-[#EAE3DF]/70">
-                              {(STATION_BRIGADES[selectedStationView.stationKey] || []).map((member) => (
+                              {(selectedStationView.members || STATION_BRIGADES[selectedStationView.stationKey] || []).map((member) => (
                                 <tr key={member.id} className="hover:bg-[#F8F4F2] transition-colors">
                                   <td className="py-3 px-4 font-semibold text-[#3C3031]">{member.name}</td>
-                                  <td className="py-3 px-4 font-medium text-[#3C3031] font-mono">{member.id}</td>
+                                  <td className="py-3 px-4 font-medium text-[#3C3031] font-mono">{member.employeeId || member.id}</td>
                                   <td className="py-3 px-4 font-medium text-[#3C3031]">{member.contact}</td>
                                   <td className="py-3 px-4 text-[#1D4ED8] font-medium">{member.email}</td>
                                   <td className="py-3 px-4 text-[#3C3031] font-medium">{member.designation}</td>
-                                  <td className="py-3 px-4 text-[#3C3031]">{member.shift}</td>
+                                  <td className="py-3 px-4 text-[#3C3031] whitespace-nowrap">
+                                    {(() => {
+                                      const rawTime = String(member.shiftTime || '');
+                                      if (rawTime.includes('|')) {
+                                        const [left = '', right = ''] = rawTime.split('|');
+                                        const s1 = left.match(/\(([^)]+)\)/)?.[1] || member.shift || member.shiftName || 'Morning';
+                                        const s2 = right.match(/\(([^)]+)\)/)?.[1];
+                                        return (
+                                          <div className="space-y-0.5 leading-snug">
+                                            <div>{s1}(Tue-Fri)</div>
+                                            {s2 && <div>{s2}(Sat-Sun)</div>}
+                                          </div>
+                                        );
+                                      }
+                                      return member.shift || member.shiftName;
+                                    })()}
+                                  </td>
                                   <td className="py-3 px-4">
                                     {member.status === 'On Duty' && (
                                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#DCFCE7] text-[#15803D]">
@@ -5696,8 +6166,8 @@ export const KitchenPortal = () => {
                               ))}
                             </tbody>
                           </table>
-                          </div>
                         </div>
+                      </div>
 
                       {/* Modal Footer (Close Button matching Image 2) */}
                       <div className="pt-2 flex justify-end">
@@ -5708,14 +6178,14 @@ export const KitchenPortal = () => {
                         >
                           Close
                         </button>
-                        </div>
-
                       </div>
+
                     </div>
                   </div>
+                </div>
               )}
 
-              </div>
+            </div>
           )}
 
 
@@ -5777,11 +6247,10 @@ export const KitchenPortal = () => {
                           setReportFrequencyFilter(tab.id);
                           setReportTablePage(1);
                         }}
-                        className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer font-bold ${
-                          reportFrequencyFilter === tab.id
-                            ? 'bg-[#B5662C] text-white shadow-xs'
-                            : 'text-[#817773] hover:text-[#3C3031] hover:bg-white/60'
-                        }`}
+                        className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer font-bold ${reportFrequencyFilter === tab.id
+                          ? 'bg-[#B5662C] text-white shadow-xs'
+                          : 'text-[#817773] hover:text-[#3C3031] hover:bg-white/60'
+                          }`}
                       >
                         {tab.label}
                       </button>
@@ -5904,13 +6373,12 @@ export const KitchenPortal = () => {
 
                             {/* 3. Frequency */}
                             <td className="py-3.5 px-4 whitespace-nowrap">
-                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                                rpt.frequency === 'Daily'
-                                  ? 'bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A]'
-                                  : rpt.frequency === 'Weekly'
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${rpt.frequency === 'Daily'
+                                ? 'bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A]'
+                                : rpt.frequency === 'Weekly'
                                   ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#DBEAFE]'
                                   : 'bg-[#F3E8FF] text-[#7E22CE] border border-[#E9D5FF]'
-                              }`}>
+                                }`}>
                                 {rpt.frequency}
                               </span>
                             </td>
@@ -6000,11 +6468,7 @@ export const KitchenPortal = () => {
                 </div>
 
                 {/* Pagination Footer */}
-                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#817773] select-none">
-                  <div>
-                    Showing <strong className="text-[#3C3031]">{filteredReportsList.length > 0 ? (reportTablePage - 1) * reportsPerPage + 1 : 0}–{Math.min(reportTablePage * reportsPerPage, filteredReportsList.length)}</strong> of <strong className="text-[#3C3031]">{filteredReportsList.length}</strong> reports
-                  </div>
-
+                <div className="p-4 border-t border-[#EAE3DF] flex flex-col sm:flex-row items-center justify-end gap-3 text-xs text-[#817773] select-none">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -6019,11 +6483,10 @@ export const KitchenPortal = () => {
                         key={page}
                         type="button"
                         onClick={() => setReportTablePage(page)}
-                        className={`w-7 h-7 rounded-md text-xs font-semibold transition-colors ${
-                          reportTablePage === page
-                            ? 'bg-[#B5662C] text-white font-bold'
-                            : 'border border-[#EAE3DF] bg-white text-[#3C3031] hover:bg-[#F8F4F2]'
-                        }`}
+                        className={`w-7 h-7 rounded-md text-xs font-semibold transition-colors ${reportTablePage === page
+                          ? 'bg-[#B5662C] text-white font-bold'
+                          : 'border border-[#EAE3DF] bg-white text-[#3C3031] hover:bg-[#F8F4F2]'
+                          }`}
                       >
                         {page}
                       </button>
@@ -6045,7 +6508,7 @@ export const KitchenPortal = () => {
           )}
 
         </main>
-        </div>
+      </div>
 
       {/* ========================================================
           MODAL 1: VIEW ORDER DETAILS (FROM LIVE ORDERS TABLE)
@@ -6064,7 +6527,7 @@ export const KitchenPortal = () => {
               <div className="flex items-center gap-2.5 font-hanken text-lg font-bold tracking-wide">
                 <ClocheIcon className="w-5 h-5 text-white" />
                 <span>Order Details — {selectedOrderModal.id}</span>
-                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedOrderModal(null)}
@@ -6072,7 +6535,7 @@ export const KitchenPortal = () => {
               >
                 <X className="w-5 h-5" />
               </button>
-              </div>
+            </div>
 
             {/* Modal Body */}
             <div className="p-6 space-y-4">
@@ -6082,20 +6545,20 @@ export const KitchenPortal = () => {
                 <div>
                   <span className="text-[#817773]">Table Number:</span>
                   <p className="font-bold text-sm text-[#3C3031] mt-0.5">Table {selectedOrderModal.tableNo}</p>
-                  </div>
+                </div>
                 <div>
                   <span className="text-[#817773]">Order Time:</span>
                   <p className="font-bold text-sm text-[#3C3031] mt-0.5">{selectedOrderModal.time}</p>
-                  </div>
+                </div>
                 <div>
                   <span className="text-[#817773]">Source:</span>
                   <p className="font-semibold text-[#3C3031] mt-0.5">{selectedOrderModal.source}</p>
-                  </div>
+                </div>
                 <div>
                   <span className="text-[#817773]">Assigned Waiter:</span>
                   <p className="font-semibold text-[#3C3031] mt-0.5">{selectedOrderModal.waiter}</p>
-                  </div>
                 </div>
+              </div>
 
               {/* Items List */}
               <div className="space-y-2">
@@ -6108,7 +6571,7 @@ export const KitchenPortal = () => {
                       <div className="flex justify-between font-bold text-[#3C3031]">
                         <span>{it.qty} × {it.name}</span>
                         <span className="text-xs font-semibold text-[#B5662C]">{it.station || 'Main Kitchen'}</span>
-                        </div>
+                      </div>
                       {it.notes && (
                         <p className="text-xs text-[#C2410C] font-semibold mt-1 bg-[#FFEDD5]/60 p-1.5 rounded-md border border-[#FED7AA]">
                           Note: {it.notes}
@@ -6117,14 +6580,14 @@ export const KitchenPortal = () => {
                     </li>
                   ))}
                 </ul>
-                </div>
+              </div>
 
               {/* Action Buttons to update status */}
               <div className="pt-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs text-[#817773]">Current Status:</span>
                   {renderOrderStatusBadge(selectedOrderModal.status)}
-                  </div>
+                </div>
 
                 <div className="flex gap-2">
                   {selectedOrderModal.status === 'Pending' && (
@@ -6159,12 +6622,12 @@ export const KitchenPortal = () => {
                       Ready for Table Delivery
                     </span>
                   )}
-                  </div>
                 </div>
-
               </div>
+
             </div>
           </div>
+        </div>
       )}
 
       {/* ========================================================
@@ -6192,8 +6655,8 @@ export const KitchenPortal = () => {
                   <p className="text-[11px] text-white/80">
                     Real-time tracking of orders prepared and delivered today
                   </p>
-                  </div>
                 </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setActivePerformanceModal(null)}
@@ -6201,7 +6664,7 @@ export const KitchenPortal = () => {
               >
                 <X className="w-4 h-4" />
               </button>
-              </div>
+            </div>
 
             {/* Modal Content */}
             <div className="p-6 space-y-4">
@@ -6211,25 +6674,25 @@ export const KitchenPortal = () => {
                   <p className="text-xs text-[#15803D] font-semibold">Total Completed</p>
                   <h4 className="font-hanken text-2xl font-bold text-[#16A34A] mt-0.5">{completedOrdersCount}</h4>
                   <span className="text-[10px] text-[#15803D] font-medium">100% Chef Verified</span>
-                  </div>
+                </div>
                 <div className="p-3.5 rounded-2xl bg-[#EFF6FF] border border-[#DBEAFE] text-center">
                   <p className="text-xs text-[#1D4ED8] font-semibold">On-Time Orders</p>
                   <h4 className="font-hanken text-2xl font-bold text-[#2563EB] mt-0.5">{onTimeRatePercent}%</h4>
                   <span className="text-[10px] text-[#1D4ED8] font-medium">SLA Target &gt; 90%</span>
-                  </div>
+                </div>
                 <div className="p-3.5 rounded-2xl bg-[#FFF7ED] border border-[#FFEDD5] text-center">
                   <p className="text-xs text-[#C2410C] font-semibold">Avg. Prep Speed</p>
                   <h4 className="font-hanken text-2xl font-bold text-[#EA580C] mt-0.5">{avgPrepTimeMinutes} min</h4>
                   <span className="text-[10px] text-[#C2410C] font-medium">⚡ 4 min faster</span>
-                  </div>
                 </div>
+              </div>
 
               {/* Action Simulation: Complete Next Live Order */}
               <div className="flex items-center justify-between p-3 rounded-xl bg-[#F8F4F2] border border-[#EAE3DF]">
                 <div className="text-xs">
                   <span className="font-bold text-[#3C3031]">Live Action Test:</span>{' '}
                   <span className="text-[#817773]">Simulate completing a live order to see counters update</span>
-                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -6254,7 +6717,7 @@ export const KitchenPortal = () => {
                 >
                   + Complete Order (+1)
                 </button>
-                </div>
+              </div>
 
               {/* Completed Orders Table */}
               <div className="border border-[#EAE3DF] rounded-2xl overflow-hidden shadow-2xs">
@@ -6295,8 +6758,8 @@ export const KitchenPortal = () => {
                       ))}
                     </tbody>
                   </table>
-                  </div>
                 </div>
+              </div>
 
               {/* Modal Footer */}
               <div className="flex justify-end pt-2">
@@ -6307,10 +6770,10 @@ export const KitchenPortal = () => {
                 >
                   Close Log
                 </button>
-                </div>
               </div>
             </div>
           </div>
+        </div>
       )}
 
       {/* 3. MODAL: ON-TIME ORDER COMPLETION RATE ANALYTICS */}
@@ -6334,8 +6797,8 @@ export const KitchenPortal = () => {
                   <p className="text-[11px] text-white/80">
                     Comprehensive compliance against kitchen service delivery targets
                   </p>
-                  </div>
                 </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setActivePerformanceModal(null)}
@@ -6343,7 +6806,7 @@ export const KitchenPortal = () => {
               >
                 <X className="w-4 h-4" />
               </button>
-              </div>
+            </div>
 
             {/* Modal Content */}
             <div className="p-6 space-y-4">
@@ -6353,19 +6816,19 @@ export const KitchenPortal = () => {
                   <div>
                     <p className="text-xs font-semibold text-[#15803D]">On-Time Order Completion Rate</p>
                     <h4 className="font-hanken text-3xl font-bold text-[#16A34A] mt-0.5">{onTimeRatePercent}%</h4>
-                    </div>
+                  </div>
                   <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0]">
                     SLA Grade: A+
                   </span>
-                  </div>
+                </div>
                 <div className="w-full bg-[#BBF7D0]/60 rounded-full h-2.5 overflow-hidden">
                   <div className="bg-[#16A34A] h-full rounded-full transition-all duration-500" style={{ width: `${onTimeRatePercent}%` }}></div>
-                  </div>
+                </div>
                 <div className="flex justify-between text-[11px] text-[#15803D] font-medium pt-0.5">
                   <span>Current: {onTimeRatePercent}%</span>
                   <span>Minimum Target SLA: 90%</span>
-                  </div>
                 </div>
+              </div>
 
               {/* Order Count Breakdown */}
               <div className="grid grid-cols-2 gap-3 text-xs">
@@ -6373,13 +6836,13 @@ export const KitchenPortal = () => {
                   <p className="text-[#817773] font-medium">On-Time Orders</p>
                   <p className="text-xl font-bold text-[#16A34A] mt-1">98 Orders</p>
                   <p className="text-[11px] text-[#817773] mt-0.5">Delivered within SLA (&lt; 12 min)</p>
-                  </div>
+                </div>
                 <div className="p-3.5 rounded-xl bg-[#F8F4F2] border border-[#EAE3DF]">
                   <p className="text-[#817773] font-medium">Delayed Orders</p>
                   <p className="text-xl font-bold text-[#DC2626] mt-1">4 Orders</p>
                   <p className="text-[11px] text-[#817773] mt-0.5">Exceeded SLA threshold (&gt; 12 min)</p>
-                  </div>
                 </div>
+              </div>
 
               {/* Delay Analysis */}
               <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs space-y-1.5 text-[#92400E]">
@@ -6389,7 +6852,7 @@ export const KitchenPortal = () => {
                 </p>
                 <p className="text-[11px] pl-5">• 2 Orders: Special customer allergy / VIP custom preparation requirement.</p>
                 <p className="text-[11px] pl-5">• 2 Orders: High volume surge during 01:15 PM lunch rush.</p>
-                </div>
+              </div>
 
               {/* Modal Footer */}
               <div className="flex justify-end pt-2">
@@ -6400,10 +6863,10 @@ export const KitchenPortal = () => {
                 >
                   Close SLA Report
                 </button>
-                </div>
               </div>
             </div>
           </div>
+        </div>
       )}
 
       {/* 4. MODAL: KITCHEN EFFICIENCY OVERVIEW (94%) */}
@@ -6427,8 +6890,8 @@ export const KitchenPortal = () => {
                   <p className="text-[11px] text-white/80">
                     Comprehensive operational score for Aura Dining Kitchen
                   </p>
-                  </div>
                 </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setActivePerformanceModal(null)}
@@ -6436,7 +6899,7 @@ export const KitchenPortal = () => {
               >
                 <X className="w-4 h-4" />
               </button>
-              </div>
+            </div>
 
             {/* Modal Content */}
             <div className="p-6 space-y-4">
@@ -6444,25 +6907,25 @@ export const KitchenPortal = () => {
                 <div className="p-3 rounded-xl bg-[#F0FDF4] border border-[#DCFCE7] text-center">
                   <p className="text-xs font-semibold text-[#15803D]">Total Completed</p>
                   <h4 className="font-hanken text-xl font-bold text-[#16A34A] mt-0.5">{completedOrdersCount} Orders</h4>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#F0FDF4] border border-[#DCFCE7] text-center">
                   <p className="text-xs font-semibold text-[#15803D]">On-Time Rate</p>
                   <h4 className="font-hanken text-xl font-bold text-[#16A34A] mt-0.5">{onTimeRatePercent}%</h4>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#F0FDF4] border border-[#DCFCE7] text-center">
                   <p className="text-xs font-semibold text-[#15803D]">Average Prep Time</p>
                   <h4 className="font-hanken text-xl font-bold text-[#16A34A] mt-0.5">{avgPrepTimeMinutes} min</h4>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#F0FDF4] border border-[#DCFCE7] text-center">
                   <p className="text-xs font-semibold text-[#15803D]">Active Stations</p>
                   <h4 className="font-hanken text-xl font-bold text-[#16A34A] mt-0.5">4 Stations</h4>
-                  </div>
                 </div>
+              </div>
 
               <div className="p-3.5 rounded-xl bg-[#F8F4F2] border border-[#EAE3DF] text-xs text-[#817773] space-y-1">
                 <p className="font-bold text-[#3C3031]">Kitchen Health Status: Optimal</p>
                 <p>All cook stations are synchronized with zero bottlenecks. Order pass handoffs are functioning at peak efficiency.</p>
-                </div>
+              </div>
 
               {/* Modal Footer */}
               <div className="flex justify-end pt-2">
@@ -6473,10 +6936,10 @@ export const KitchenPortal = () => {
                 >
                   Close Overview
                 </button>
-                </div>
               </div>
             </div>
           </div>
+        </div>
       )}
 
       {/* ========================================================
@@ -6506,7 +6969,7 @@ export const KitchenPortal = () => {
                     {alt.category === 'quality' && <ShieldAlert className="w-4.5 h-4.5 text-white" />}
                     {alt.category === 'equipment' && <Wrench className="w-4.5 h-4.5 text-white" />}
                     {alt.category === 'critical-stock' && <Boxes className="w-4.5 h-4.5 text-white" />}
-                    </div>
+                  </div>
                   <div>
                     <h3 className="font-hanken text-base sm:text-lg font-bold text-white tracking-wide">
                       {alt.title}
@@ -6514,8 +6977,8 @@ export const KitchenPortal = () => {
                     <p className="text-[11px] text-white/80">
                       Quick Alert Operational Action & Status
                     </p>
-                    </div>
                   </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -6527,7 +6990,7 @@ export const KitchenPortal = () => {
                 >
                   <X className="w-4 h-4" />
                 </button>
-                </div>
+              </div>
 
               {/* Modal Body */}
               <div className="p-5 sm:p-6 space-y-4">
@@ -6536,7 +6999,7 @@ export const KitchenPortal = () => {
                   <div className="p-6 rounded-2xl bg-[#DCFCE7] border border-[#BBF7D0] text-center space-y-2.5 animate-in zoom-in-95 duration-150">
                     <div className="w-12 h-12 rounded-full bg-[#16A34A] text-white flex items-center justify-center mx-auto shadow-xs">
                       <Check className="w-6 h-6 stroke-[3]" />
-                      </div>
+                    </div>
                     <p className="font-bold text-[#15803D] text-base">
                       {alertActionNotification.title}
                     </p>
@@ -6547,26 +7010,25 @@ export const KitchenPortal = () => {
                       <span className="text-[11px] font-semibold text-[#15803D] bg-white/80 px-3 py-1 rounded-full border border-[#BBF7D0]">
                         ✓ Alert Status Updated Successfully
                       </span>
-                      </div>
                     </div>
+                  </div>
                 ) : (
                   <>
                     {/* Status Ribbon */}
                     <div className="flex items-center justify-between p-3 rounded-xl bg-[#F8F4F2] border border-[#EAE3DF]">
                       <div className="flex items-center gap-2">
                         <span className="text-xs text-[#817773] font-medium">Alert Status:</span>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                          isResolved
-                            ? 'bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0]'
-                            : alt.category === 'equipment' || alt.category === 'critical-stock'
-                              ? 'bg-[#FDE8EC] text-[#DC2626] border border-[#FECDD3]'
-                              : 'bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A]'
-                        }`}>
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${isResolved
+                          ? 'bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0]'
+                          : alt.category === 'equipment' || alt.category === 'critical-stock'
+                            ? 'bg-[#FDE8EC] text-[#DC2626] border border-[#FECDD3]'
+                            : 'bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A]'
+                          }`}>
                           {alt.status}
                         </span>
-                        </div>
-                      <span className="text-[11px] text-[#817773] font-semibold">Priority: High</span>
                       </div>
+                      <span className="text-[11px] text-[#817773] font-semibold">Priority: High</span>
+                    </div>
 
                     {/* Specific Details Cards by Category */}
                     {alt.category === 'expiry' && (
@@ -6574,26 +7036,26 @@ export const KitchenPortal = () => {
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Expiring Item:</span>
                           <span className="font-bold text-[#3C3031]">{alt.item}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Batch Number:</span>
                           <span className="font-mono font-bold text-[#B5662C]">{alt.batchNo}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Available Quantity:</span>
                           <span className="font-bold text-[#3C3031]">{alt.qty}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Expiry Deadline:</span>
                           <span className="font-bold text-red-600 flex items-center gap-1">
                             <Clock className="w-3.5 h-3.5" />
                             {alt.expiryTime}
                           </span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Storage Location:</span>
                           <span className="font-semibold text-[#3C3031]">{alt.storage}</span>
-                          </div>
+                        </div>
                         <div className="pt-2 border-t border-[#EAE3DF]/80">
                           <span className="text-[11px] font-semibold text-[#817773] block mb-1">Affected Menu Recipes:</span>
                           <div className="flex flex-wrap gap-1.5">
@@ -6602,9 +7064,9 @@ export const KitchenPortal = () => {
                                 {dish}
                               </span>
                             ))}
-                            </div>
                           </div>
                         </div>
+                      </div>
                     )}
 
                     {alt.category === 'quality' && (
@@ -6612,19 +7074,19 @@ export const KitchenPortal = () => {
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Flagged Item:</span>
                           <span className="font-bold text-[#3C3031]">{alt.item}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Batch / Vendor:</span>
                           <span className="font-semibold text-[#3C3031]">{alt.vendor}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Quantity Affected:</span>
                           <span className="font-bold text-[#DC2626]">{alt.qty}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-start gap-2">
                           <span className="text-[#817773] font-medium shrink-0">Quality Defect:</span>
                           <span className="font-semibold text-right text-[#991B1B]">{alt.defectReason}</span>
-                          </div>
+                        </div>
                         <div className="pt-2 border-t border-[#EAE3DF]/80">
                           <span className="text-[11px] font-semibold text-[#817773] block mb-1">Affected Stations & Dishes:</span>
                           <div className="flex flex-wrap gap-1.5">
@@ -6633,9 +7095,9 @@ export const KitchenPortal = () => {
                                 {dish}
                               </span>
                             ))}
-                            </div>
                           </div>
                         </div>
+                      </div>
                     )}
 
                     {alt.category === 'equipment' && (
@@ -6643,26 +7105,26 @@ export const KitchenPortal = () => {
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Appliance:</span>
                           <span className="font-bold text-[#3C3031]">{alt.item}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Equipment ID & Station:</span>
                           <span className="font-bold text-[#7E22CE]">{alt.equipmentId} ({alt.station})</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Diagnostic Error Code:</span>
                           <span className="font-mono font-bold text-[#DC2626] bg-red-50 px-2 py-0.5 rounded border border-red-200">
                             {alt.faultCode}
                           </span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-start gap-2">
                           <span className="text-[#817773] font-medium shrink-0">Operational Impact:</span>
                           <span className="font-semibold text-right text-[#3C3031]">{alt.impact}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center text-[11px] pt-1">
                           <span className="text-[#817773] font-medium">Service Contractor:</span>
                           <span className="font-semibold text-[#B5662C]">{alt.technicianContact}</span>
-                          </div>
                         </div>
+                      </div>
                     )}
 
                     {alt.category === 'critical-stock' && (
@@ -6670,18 +7132,18 @@ export const KitchenPortal = () => {
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Critical Stock Items:</span>
                           <span className="font-bold text-[#3C3031]">{alt.item}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Current Reserve vs Min:</span>
                           <span className="font-bold text-[#DC2626]">{alt.qty}</span>
-                          </div>
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-[#817773] font-medium">Exhaustion Clock:</span>
                           <span className="font-bold text-[#DC2626] flex items-center gap-1">
                             <AlertTriangle className="w-3.5 h-3.5" />
                             {alt.runoutEstimate}
                           </span>
-                          </div>
+                        </div>
                         <div className="pt-2 border-t border-[#EAE3DF]/80">
                           <span className="text-[11px] font-semibold text-[#817773] block mb-1">Impacted High-Velocity Dishes:</span>
                           <div className="flex flex-wrap gap-1.5">
@@ -6690,9 +7152,9 @@ export const KitchenPortal = () => {
                                 {dish}
                               </span>
                             ))}
-                            </div>
                           </div>
                         </div>
+                      </div>
                     )}
 
                     {/* Action Selector Header */}
@@ -6701,7 +7163,7 @@ export const KitchenPortal = () => {
                       <span className="absolute bg-[#FDF2F3] text-[#B5662C] text-[10px] sm:text-[11px] font-bold px-3 py-0.5 rounded-full border border-[#FCE7E8] tracking-wider uppercase">
                         PERFORM OPERATIONAL ACTION
                       </span>
-                      </div>
+                    </div>
 
                     {/* Interactive Action Buttons per Category */}
                     <div className="space-y-2.5">
@@ -6924,7 +7386,7 @@ export const KitchenPortal = () => {
                           </button>
                         </>
                       )}
-                      </div>
+                    </div>
 
                     {/* Modal Footer Close */}
                     <div className="flex justify-end pt-2">
@@ -6938,13 +7400,13 @@ export const KitchenPortal = () => {
                       >
                         Cancel / Close
                       </button>
-                      </div>
+                    </div>
                   </>
                 )}
 
-                </div>
               </div>
             </div>
+          </div>
         );
       })()}
 
@@ -6971,8 +7433,8 @@ export const KitchenPortal = () => {
                   <p className="text-[11px] text-white/80">
                     Live status of all 4 kitchen alert systems, SLA compliance & actions
                   </p>
-                  </div>
                 </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveAlertsHistoryModal(false)}
@@ -6981,7 +7443,7 @@ export const KitchenPortal = () => {
               >
                 <X className="w-4 h-4" />
               </button>
-              </div>
+            </div>
 
             {/* Modal Body */}
             <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
@@ -6990,31 +7452,31 @@ export const KitchenPortal = () => {
                 <div className="p-3 rounded-xl bg-[#F8F4F2] border border-[#EAE3DF] text-center">
                   <p className="text-[11px] text-[#817773] font-semibold">Total Alerts</p>
                   <p className="text-xl font-bold text-[#3C3031] mt-0.5">4</p>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#FDE8EC] border border-[#FECDD3] text-center">
                   <p className="text-[11px] text-[#991B1B] font-semibold">Active</p>
                   <p className="text-xl font-bold text-[#DC2626] mt-0.5">
                     {kitchenAlerts.filter(a => !a.status.includes('Resolved')).length}
                   </p>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#DCFCE7] border border-[#BBF7D0] text-center">
                   <p className="text-[11px] text-[#166534] font-semibold">Resolved</p>
                   <p className="text-xl font-bold text-[#16A34A] mt-0.5">
                     {kitchenAlerts.filter(a => a.status.includes('Resolved')).length}
                   </p>
-                  </div>
+                </div>
                 <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-center">
                   <p className="text-[11px] text-[#92400E] font-semibold">SLA Health</p>
                   <p className="text-xl font-bold text-[#D97706] mt-0.5">100%</p>
-                  </div>
                 </div>
+              </div>
 
               {/* All 4 Alerts Live Overview Table */}
               <div className="border border-[#EAE3DF] rounded-2xl overflow-hidden">
                 <div className="bg-[#F8F4F2] px-4 py-2.5 border-b border-[#EAE3DF] flex items-center justify-between">
                   <span className="text-xs font-bold text-[#3C3031]">4 Monitored Alert Systems</span>
                   <span className="text-[11px] text-[#817773]">Click any row to execute action</span>
-                  </div>
+                </div>
                 <div className="divide-y divide-[#EAE3DF]">
                   {kitchenAlerts.map((alt) => {
                     const isResolved = alt.status.includes('Resolved');
@@ -7028,38 +7490,36 @@ export const KitchenPortal = () => {
                         className="p-3 flex items-center justify-between hover:bg-[#F8F4F2] cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-3">
-                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            alt.category === 'quality' ? 'bg-[#FEE2E2] text-[#DC2626]' :
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${alt.category === 'quality' ? 'bg-[#FEE2E2] text-[#DC2626]' :
                             alt.category === 'stock-request' ? 'bg-[#DBEAFE] text-[#2563EB]' :
-                            alt.category === 'pending-stock' ? 'bg-[#FEF3C7] text-[#D97706]' :
-                            'bg-[#FDE8EC] text-[#BE123C]'
-                          }`}>
+                              alt.category === 'pending-stock' ? 'bg-[#FEF3C7] text-[#D97706]' :
+                                'bg-[#FDE8EC] text-[#BE123C]'
+                            }`}>
                             {alt.category === 'quality' && <ShieldAlert className="w-4 h-4" />}
                             {alt.category === 'stock-request' && <ClipboardList className="w-4 h-4" />}
                             {alt.category === 'pending-stock' && <Boxes className="w-4 h-4" />}
                             {alt.category === 'delay-order' && <AlertCircle className="w-4 h-4" />}
-                            </div>
+                          </div>
                           <div>
                             <p className="text-xs font-bold text-[#3C3031]">{alt.title}</p>
                             <p className="text-[11px] text-[#817773]">{alt.detail}</p>
-                            </div>
                           </div>
+                        </div>
 
                         <div className="flex items-center gap-2">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            isResolved
-                              ? 'bg-[#DCFCE7] text-[#15803D]'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isResolved
+                            ? 'bg-[#DCFCE7] text-[#15803D]'
+                            : 'bg-amber-100 text-amber-800'
+                            }`}>
                             {alt.status}
                           </span>
                           <ChevronRight className="w-4 h-4 text-stone-400" />
-                          </div>
                         </div>
+                      </div>
                     );
                   })}
-                  </div>
                 </div>
+              </div>
 
               {/* Recent Actions Audit Log */}
               <div className="space-y-2">
@@ -7071,16 +7531,16 @@ export const KitchenPortal = () => {
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
                         <span className="font-bold text-[#3C3031]">{log.alert}:</span>
                         <span className="text-[#817773]">{log.action}</span>
-                        </div>
+                      </div>
                       <div className="text-[11px] text-[#817773] flex items-center gap-2 shrink-0">
                         <span>{log.user}</span>
                         <span>•</span>
                         <span>{log.time}</span>
-                        </div>
                       </div>
+                    </div>
                   ))}
-                  </div>
                 </div>
+              </div>
 
               {/* Bottom Test / Reset Control */}
               <div className="pt-2 border-t border-[#EAE3DF] flex items-center justify-between">
@@ -7101,508 +7561,537 @@ export const KitchenPortal = () => {
                 >
                   Close Log Center
                 </button>
-                </div>
               </div>
             </div>
           </div>
+        </div>
       )}
 
-              {/* 3.0 DEDICATED "RAISE STOCK REQUEST TO MANAGER & ADMIN" MODAL */}
-              {raiseStockModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-                  <div className="bg-white rounded-3xl border border-[#EAE3DF] shadow-2xl w-full max-w-xl overflow-visible animate-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col">
+      {/* 3.0 DEDICATED "RAISE STOCK REQUEST TO MANAGER & ADMIN" MODAL */}
+      {raiseStockModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl border border-[#EAE3DF] shadow-2xl w-full max-w-xl overflow-visible animate-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col">
 
-                    {/* Modal Header */}
-                    <div className="bg-[#B5662C] text-white px-6 py-4 flex items-center justify-between rounded-t-3xl shrink-0">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center">
-                          <ClipboardList className="w-5 h-5 text-white" />
-                          </div>
-                        <div>
-                          <h3 className="font-hanken font-bold text-base sm:text-lg text-white">
-                            Raise Stock Request
-                          </h3>
-                          <p className="text-xs text-white/80">
-                            Dispatches requisition directly to Kitchen Manager & Admin
-                          </p>
-                          </div>
-                        </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRaiseStockModalOpen(false);
-                          setRaiseStockDropdownOpen(false);
-                        }}
-                        className="text-white/80 hover:text-white transition-colors cursor-pointer p-1 rounded-lg hover:bg-white/10"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                      </div>
+            {/* Modal Header */}
+            <div className="bg-[#B5662C] text-white px-6 py-4 flex items-center justify-between rounded-t-3xl shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center">
+                  <ClipboardList className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="font-hanken font-bold text-base sm:text-lg text-white">
+                    Raise Stock Request
+                  </h3>
+                  <p className="text-xs text-white/80">
+                    Dispatches requisition directly to Kitchen Manager & Admin
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRaiseStockModalOpen(false);
+                  setRaiseStockDropdownOpen(false);
+                }}
+                className="text-white/80 hover:text-white transition-colors cursor-pointer p-1 rounded-lg hover:bg-white/10"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-                    {/* Modal Form */}
-                    <form onSubmit={handleRaiseStockSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
+            {/* Modal Form */}
+            <form onSubmit={handleRaiseStockSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
 
-                      {/* Row 1: Ingredient Name (Searchable dropdown) & Kitchen Station */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        {/* Ingredient Name with Custom Dropdown */}
-                        <div className="relative" ref={raiseStockDropdownRef}>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Ingredient <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRaiseStockDropdownOpen(prev => !prev);
-                              setRaiseStockSearchText('');
-                            }}
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold flex items-center justify-between focus:outline-none focus:ring-1 focus:ring-[#B5662C] hover:bg-[#F3ECE8] transition-colors cursor-pointer text-left shadow-2xs"
-                          >
-                            <span className="truncate">{raiseStockForm.ingredient || 'Select Ingredient'}</span>
-                            <ChevronDown className={`w-4 h-4 text-[#8C8285] transition-transform duration-200 ${raiseStockDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
-                          </button>
+              {/* Row 1: Ingredient Name (Searchable dropdown) & Kitchen Station */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Ingredient Name with Custom Dropdown */}
+                <div className="relative" ref={raiseStockDropdownRef}>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Ingredient <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRaiseStockDropdownOpen(prev => !prev);
+                      setRaiseStockSearchText('');
+                    }}
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold flex items-center justify-between focus:outline-none focus:ring-1 focus:ring-[#B5662C] hover:bg-[#F3ECE8] transition-colors cursor-pointer text-left shadow-2xs"
+                  >
+                    <span className="truncate">{raiseStockForm.ingredient || 'Select Ingredient'}</span>
+                    <ChevronDown className={`w-4 h-4 text-[#8C8285] transition-transform duration-200 ${raiseStockDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
+                  </button>
 
-                          {raiseStockDropdownOpen && (
-                            <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#EAE3DF] rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-                              <div className="p-2 border-b border-[#EAE3DF] bg-[#F8F4F2]">
-                                <div className="relative">
-                                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8C8285]" />
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    value={raiseStockSearchText}
-                                    onChange={(e) => setRaiseStockSearchText(e.target.value)}
-                                    placeholder="Search ingredient..."
-                                    className="w-full bg-white text-[#3C3031] rounded-lg pl-8 pr-3 py-1 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-1 focus:ring-[#B5662C] border border-[#EAE3DF]"
-                                  />
-                                  </div>
-                                </div>
-                              <div className="max-h-48 overflow-y-auto divide-y divide-[#F1F5F9] text-xs">
-                                {inventoryItems
-                                  .filter(item => item.name.toLowerCase().includes(raiseStockSearchText.toLowerCase().trim()))
-                                  .length === 0 ? (
-                                    <div className="py-3 px-3 text-center text-[#817773] text-xs">
-                                      No ingredient found
-                                      </div>
-                                  ) : (
-                                    inventoryItems
-                                      .filter(item => item.name.toLowerCase().includes(raiseStockSearchText.toLowerCase().trim()))
-                                      .map(item => {
-                                        const isSelected = raiseStockForm.ingredient === item.name;
-                                        return (
-                                          <button
-                                            key={item.id}
-                                            type="button"
-                                            onClick={() => {
-                                              setRaiseStockForm(prev => ({
-                                                ...prev,
-                                                ingredient: item.name,
-                                                currentStock: String(item.availableQty || '0.0'),
-                                                unit: item.unit || 'Kg'
-                                              }));
-                                              setRaiseStockDropdownOpen(false);
-                                              setRaiseStockSearchText('');
-                                            }}
-                                            className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${
-                                              isSelected
-                                                ? 'bg-[#B5662C]/10 text-[#B5662C] font-bold'
-                                                : 'text-[#3C3031] hover:bg-[#F8F4F2]'
-                                            }`}
-                                          >
-                                            <div className="flex flex-col">
-                                              <span className="font-semibold">{item.name}</span>
-                                              <span className="text-[10px] text-[#817773] font-normal">{item.category} • In Stock: {item.availableQty} {item.unit}</span>
-                                              </div>
-                                            {isSelected && (
-                                              <Check className="w-4 h-4 text-[#B5662C] stroke-[2.5]" />
-                                            )}
-                                          </button>
-                                        );
-                                      })
-                                  )}
-                                </div>
-                              </div>
-                          )}
-                          </div>
-
-                        {/* Kitchen Station / Department */}
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Kitchen Station <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <select
-                            value={raiseStockForm.department}
-                            onChange={(e) => setRaiseStockForm(prev => ({ ...prev, department: e.target.value }))}
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                          >
-                            <option value="Main Course">Main Course</option>
-                            <option value="Pizza & Pasta Station">Pizza & Pasta Station</option>
-                            <option value="Starter Station">Starter Station</option>
-                            <option value="Grill & Roasts">Grill & Roasts</option>
-                            <option value="Bakery & Pastas">Bakery & Pastas</option>
-                            <option value="Beverage & Dessert">Beverage & Dessert</option>
-                            <option value="Salad & Cold Prep">Salad & Cold Prep</option>
-                            <option value="All Stations">All Stations</option>
-                          </select>
-                          </div>
-                        </div>
-
-                      {/* Row 2: Required Quantity with Unit & Current Stock */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        {/* Required Quantity with Unit */}
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Required Quantity <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <div className="flex gap-2">
-                            <input
-                              type="number"
-                              step="any"
-                              min="0.1"
-                              required
-                              value={raiseStockForm.requiredQty}
-                              onChange={(e) => setRaiseStockForm(prev => ({ ...prev, requiredQty: e.target.value }))}
-                              placeholder="10.0"
-                              className="flex-1 bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                            />
-                            <select
-                              value={raiseStockForm.unit}
-                              onChange={(e) => setRaiseStockForm(prev => ({ ...prev, unit: e.target.value }))}
-                              className="w-24 bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-2.5 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                            >
-                              <option value="Kg">Kg</option>
-                              <option value="Litre">Litre</option>
-                              <option value="Grams">Grams</option>
-                              <option value="Packs">Packs</option>
-                              <option value="Units">Units</option>
-                            </select>
-                            </div>
-                          </div>
-
-                        {/* Current Stock */}
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5 flex items-center justify-between">
-                            <span>Current Stock</span>
-                            <span className="text-[10px] text-[#817773] font-normal">Max 6 chars</span>
-                          </label>
+                  {raiseStockDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#EAE3DF] rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                      <div className="p-2 border-b border-[#EAE3DF] bg-[#F8F4F2]">
+                        <div className="relative">
+                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8C8285]" />
                           <input
                             type="text"
-                            maxLength={6}
-                            value={raiseStockForm.currentStock}
-                            onChange={(e) => {
-                              const filtered = e.target.value.replace(/[^a-zA-Z0-9\s.]/g, '').slice(0, 6);
-                              setRaiseStockForm(prev => ({ ...prev, currentStock: filtered }));
-                            }}
-                            placeholder="5.0"
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                            autoFocus
+                            value={raiseStockSearchText}
+                            onChange={(e) => setRaiseStockSearchText(e.target.value)}
+                            placeholder="Search ingredient..."
+                            className="w-full bg-white text-[#3C3031] rounded-lg pl-8 pr-3 py-1 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-1 focus:ring-[#B5662C] border border-[#EAE3DF]"
                           />
-                          </div>
                         </div>
-
-                      {/* Row 3: Priority Selector Pills & Requested By */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Priority Level <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <div className="grid grid-cols-4 gap-1.5">
-                            {[
-                              { value: 'Urgent', label: 'Urgent', icon: ChevronsUp, activeClass: 'bg-[#FEE2E2] text-[#DC2626] border-[#FECACA] ring-2 ring-[#DC2626]/30' },
-                              { value: 'High', label: 'High', icon: ChevronUp, activeClass: 'bg-[#FEE2E2] text-[#EF4444] border-[#FECACA] ring-2 ring-[#EF4444]/30' },
-                              { value: 'Medium', label: 'Medium', icon: null, activeClass: 'bg-[#FEF3C7] text-[#D97706] border-[#FDE68A] ring-2 ring-[#D97706]/30' },
-                              { value: 'Low', label: 'Low', icon: null, activeClass: 'bg-[#F3F4F6] text-[#4B5563] border-[#E5E7EB] ring-2 ring-gray-400/30' }
-                            ].map((p) => {
-                              const isSelected = raiseStockForm.priority === p.value;
-                              const IconComponent = p.icon;
+                      </div>
+                      <div className="max-h-48 overflow-y-auto divide-y divide-[#F1F5F9] text-xs">
+                        {uniqueInventoryOptions
+                          .filter(item => item.name.toLowerCase().includes(raiseStockSearchText.toLowerCase().trim()))
+                          .length === 0 ? (
+                          <div className="py-3 px-3 text-center text-[#817773] text-xs">
+                            No ingredient found
+                          </div>
+                        ) : (
+                          uniqueInventoryOptions
+                            .filter(item => item.name.toLowerCase().includes(raiseStockSearchText.toLowerCase().trim()))
+                            .map(item => {
+                              const isSelected = raiseStockForm.ingredient === item.name;
                               return (
                                 <button
-                                  key={p.value}
+                                  key={item.id}
                                   type="button"
-                                  onClick={() => setRaiseStockForm(prev => ({ ...prev, priority: p.value }))}
-                                  className={`py-2 px-1 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                    isSelected
-                                      ? p.activeClass
-                                      : 'bg-[#F8F4F2] text-[#817773] border-[#EAE3DF] hover:bg-white'
-                                  }`}
+                                  onClick={() => {
+                                    setRaiseStockForm(prev => ({
+                                      ...prev,
+                                      ingredient: item.name,
+                                      currentStock: String(item.availableQty || '0.0'),
+                                      unit: item.unit || 'Kg'
+                                    }));
+                                    setRaiseStockDropdownOpen(false);
+                                    setRaiseStockSearchText('');
+                                  }}
+                                  className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${isSelected
+                                    ? 'bg-[#B5662C]/10 text-[#B5662C] font-bold'
+                                    : 'text-[#3C3031] hover:bg-[#F8F4F2]'
+                                    }`}
                                 >
-                                  {IconComponent && <IconComponent className="w-3 h-3 stroke-[2.5]" />}
-                                  {p.value === 'Medium' && <span className="font-extrabold leading-none">—</span>}
-                                  <span>{p.label}</span>
+                                  <div className="flex flex-col">
+                                    <span className="font-semibold">{item.name}</span>
+                                    <span className="text-[10px] text-[#817773] font-normal">{item.category} • In Stock: {item.availableQty} {item.unit}</span>
+                                  </div>
+                                  {isSelected && (
+                                    <Check className="w-4 h-4 text-[#B5662C] stroke-[2.5]" />
+                                  )}
                                 </button>
                               );
-                            })}
-                            </div>
-                          </div>
+                            })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Requested By <span className="text-[#DC2626]">*</span>
-                          </label>
+                {/* Kitchen Station / Department */}
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Kitchen Station <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <select
+                    value={raiseStockForm.department}
+                    onChange={(e) => setRaiseStockForm(prev => ({ ...prev, department: e.target.value }))}
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  >
+                    <option value="Main Course">Main Course</option>
+                    <option value="Pizza & Pasta Station">Pizza & Pasta Station</option>
+                    <option value="Starter Station">Starter Station</option>
+                    <option value="Grill & Roasts">Grill & Roasts</option>
+                    <option value="Bakery & Pastas">Bakery & Pastas</option>
+                    <option value="Beverage & Dessert">Beverage & Dessert</option>
+                    <option value="Salad & Cold Prep">Salad & Cold Prep</option>
+                    <option value="All Stations">All Stations</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Row 2: Required Quantity with Unit & Current Stock */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Required Quantity with Unit */}
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Required Quantity <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.1"
+                      required
+                      value={raiseStockForm.requiredQty}
+                      onChange={(e) => setRaiseStockForm(prev => ({ ...prev, requiredQty: e.target.value }))}
+                      placeholder="10.0"
+                      className="flex-1 bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                    />
+                    <select
+                      value={raiseStockForm.unit}
+                      onChange={(e) => setRaiseStockForm(prev => ({ ...prev, unit: e.target.value }))}
+                      className="w-24 bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-2.5 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                    >
+                      <option value="Kg">Kg</option>
+                      <option value="Litre">Litre</option>
+                      <option value="Grams">Grams</option>
+                      <option value="Packs">Packs</option>
+                      <option value="Units">Units</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Current Stock */}
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5 flex items-center justify-between">
+                    <span>Current Stock</span>
+                    <span className="text-[10px] text-[#817773] font-normal">Max 6 chars</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={raiseStockForm.currentStock}
+                    onChange={(e) => {
+                      const filtered = e.target.value.replace(/[^0-9.]/g, '').slice(0, 6);
+                      setRaiseStockForm(prev => ({ ...prev, currentStock: filtered }));
+                    }}
+                    placeholder="5.0"
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: Priority Selector Pills & Requested By */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Priority Level <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { value: 'Urgent', label: 'Urgent', icon: ChevronsUp, activeClass: 'bg-[#FEE2E2] text-[#DC2626] border-[#FECACA] ring-2 ring-[#DC2626]/30' },
+                      { value: 'High', label: 'High', icon: ChevronUp, activeClass: 'bg-[#FEE2E2] text-[#EF4444] border-[#FECACA] ring-2 ring-[#EF4444]/30' },
+                      { value: 'Medium', label: 'Medium', icon: null, activeClass: 'bg-[#FEF3C7] text-[#D97706] border-[#FDE68A] ring-2 ring-[#D97706]/30' },
+                      { value: 'Low', label: 'Low', icon: null, activeClass: 'bg-[#F3F4F6] text-[#4B5563] border-[#E5E7EB] ring-2 ring-gray-400/30' }
+                    ].map((p) => {
+                      const isSelected = raiseStockForm.priority === p.value;
+                      const IconComponent = p.icon;
+                      return (
+                        <button
+                          key={p.value}
+                          type="button"
+                          onClick={() => setRaiseStockForm(prev => ({ ...prev, priority: p.value }))}
+                          className={`py-2 px-1 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${isSelected
+                            ? p.activeClass
+                            : 'bg-[#F8F4F2] text-[#817773] border-[#EAE3DF] hover:bg-white'
+                            }`}
+                        >
+                          {IconComponent && <IconComponent className="w-3 h-3 stroke-[2.5]" />}
+                          {p.value === 'Medium' && <span className="font-extrabold leading-none">—</span>}
+                          <span>{p.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Requested By <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={raiseStockForm.requestedBy}
+                    onChange={(e) => setRaiseStockForm(prev => ({ ...prev, requestedBy: e.target.value }))}
+                    placeholder="Chef Rahul"
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  />
+                </div>
+              </div>
+
+              {/* Row 4: Reason / Instructions for Manager & Admin */}
+              <div>
+                <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                  Reason / Instructions for Manager & Admin <span className="text-[#DC2626]">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={raiseStockForm.notes}
+                  onChange={(e) => setRaiseStockForm(prev => ({ ...prev, notes: e.target.value }))}
+                  placeholder="Why is this stock required? (e.g. Critical for evening banquet orders)..."
+                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
+                />
+              </div>
+
+              {/* Modal Footer Buttons */}
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EAE3DF]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRaiseStockModalOpen(false);
+                    setRaiseStockDropdownOpen(false);
+                  }}
+                  className="bg-white hover:bg-[#F8F4F2] text-[#3C3031] border border-[#D1D5DB] font-semibold text-xs py-2 px-5 rounded-xl cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs sm:text-sm py-2 px-6 rounded-xl flex items-center gap-2 shadow-xs cursor-pointer transition-colors"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Send Request</span>
+                </button>
+              </div>
+
+            </form>
+
+          </div>
+        </div>
+      )}
+
+      {/* 3. "REPORT STOCK ISSUE" MODAL (MATCHING IMAGE 1 EXACTLY) */}
+      {reportModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-2xl w-full max-w-lg overflow-visible animate-in zoom-in-95 duration-200">
+
+            {/* Modal Header */}
+            <div className="bg-[#B5662C] text-white px-6 py-3.5 flex items-center justify-between rounded-t-2xl">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-white" />
+                <h3 className="font-hanken font-bold text-base text-white">Report Stock Issue</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportModalOpen(false);
+                  setIngredientDropdownOpen(false);
+                }}
+                className="text-white/80 hover:text-white transition-colors cursor-pointer p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <form onSubmit={handleReportSubmit} className="p-6 space-y-4">
+
+              {/* Row 1: Issue Type & Ingredient Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Issue Type <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <select
+                    value={reportForm.issueType}
+                    onChange={(e) => handleReportFormChange('issueType', e.target.value)}
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  >
+                    <option value="Quality Issue">Quality Issue</option>
+                    <option value="Expired / Spoilage">Expired / Spoilage</option>
+                    <option value="Shortage / Missing">Shortage / Missing</option>
+                    <option value="Damaged Packaging">Damaged Packaging</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+
+                {/* Custom Dropdown for Ingredient Name to prevent overlap & overflow */}
+                <div className="relative" ref={ingredientDropdownRef}>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Ingredient Name <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIngredientDropdownOpen(prev => !prev);
+                      setIngredientFilterText('');
+                    }}
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold flex items-center justify-between focus:outline-none focus:ring-1 focus:ring-[#B5662C] hover:bg-[#F3ECE8] transition-colors cursor-pointer text-left shadow-2xs"
+                  >
+                    <span className="truncate">{reportForm.ingredientName || 'Select Ingredient'}</span>
+                    <ChevronDown className={`w-4 h-4 text-[#8C8285] transition-transform duration-200 ${ingredientDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
+                  </button>
+
+                  {ingredientDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#EAE3DF] rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                      {/* Search filter inside dropdown */}
+                      <div className="p-2 border-b border-[#EAE3DF] bg-[#F8F4F2]">
+                        <div className="relative">
+                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8C8285]" />
                           <input
                             type="text"
-                            required
-                            value={raiseStockForm.requestedBy}
-                            onChange={(e) => setRaiseStockForm(prev => ({ ...prev, requestedBy: e.target.value }))}
-                            placeholder="Chef Rahul"
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                            autoFocus
+                            value={ingredientFilterText}
+                            onChange={(e) => setIngredientFilterText(e.target.value)}
+                            placeholder="Search ingredient..."
+                            className="w-full bg-white text-[#3C3031] rounded-lg pl-8 pr-3 py-1 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-1 focus:ring-[#B5662C] border border-[#EAE3DF]"
                           />
-                          </div>
                         </div>
-
-                      {/* Row 4: Reason / Instructions for Manager & Admin */}
-                      <div>
-                        <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                          Reason / Instructions for Manager & Admin <span className="text-[#DC2626]">*</span>
-                        </label>
-                        <textarea
-                          rows={2}
-                          required
-                          value={raiseStockForm.notes}
-                          onChange={(e) => setRaiseStockForm(prev => ({ ...prev, notes: e.target.value }))}
-                          placeholder="Why is this stock required? (e.g. Critical for evening banquet orders)..."
-                          className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
-                        />
-                        </div>
-
-                      {/* Direct Dispatch Notice */}
-                      <div className="p-3 bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl flex items-center gap-2.5 text-xs text-[#15803D]">
-                        <Send className="w-4 h-4 shrink-0 text-[#16A34A]" />
-                        <span>
-                          Direct Dispatch: Submitting this form will immediately send the request to <strong>Manager & Admin</strong> with status <strong>Pending</strong>.
-                        </span>
-                        </div>
-
-                      {/* Modal Footer Buttons */}
-                      <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EAE3DF]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRaiseStockModalOpen(false);
-                            setRaiseStockDropdownOpen(false);
-                          }}
-                          className="bg-white hover:bg-[#F8F4F2] text-[#3C3031] border border-[#D1D5DB] font-semibold text-xs py-2 px-5 rounded-xl cursor-pointer transition-colors"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs sm:text-sm py-2 px-6 rounded-xl flex items-center gap-2 shadow-xs cursor-pointer transition-colors"
-                        >
-                          <Send className="w-4 h-4" />
-                          <span>Send to Manager & Admin</span>
-                        </button>
-                        </div>
-
-                    </form>
-
-                    </div>
-                  </div>
-              )}
-
-              {/* 3. "REPORT STOCK ISSUE" MODAL (MATCHING IMAGE 1 EXACTLY) */}
-              {reportModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
-                  <div className="bg-white rounded-2xl border border-[#EAE3DF] shadow-2xl w-full max-w-lg overflow-visible animate-in zoom-in-95 duration-200">
-
-                    {/* Modal Header */}
-                    <div className="bg-[#B5662C] text-white px-6 py-3.5 flex items-center justify-between rounded-t-2xl">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle className="w-5 h-5 text-white" />
-                        <h3 className="font-hanken font-bold text-base text-white">Report Stock Issue</h3>
-                        </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReportModalOpen(false);
-                          setIngredientDropdownOpen(false);
-                        }}
-                        className="text-white/80 hover:text-white transition-colors cursor-pointer p-1"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
                       </div>
 
-                    {/* Modal Form */}
-                    <form onSubmit={handleReportSubmit} className="p-6 space-y-4">
-
-                      {/* Row 1: Issue Type & Ingredient Name */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Issue Type <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <select
-                            value={reportForm.issueType}
-                            onChange={(e) => handleReportFormChange('issueType', e.target.value)}
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-medium focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                          >
-                            <option value="Quality Issue">Quality Issue</option>
-                            <option value="Expired / Spoilage">Expired / Spoilage</option>
-                            <option value="Shortage / Missing">Shortage / Missing</option>
-                            <option value="Damaged Packaging">Damaged Packaging</option>
-                            <option value="Other">Other</option>
-                          </select>
+                      {/* Scrollable list constrained to max-h-48 (no overlap!) */}
+                      <div className="max-h-48 overflow-y-auto divide-y divide-[#F1F5F9] text-xs">
+                        {uniqueInventoryOptions
+                          .filter(item => item.name.toLowerCase().includes(ingredientFilterText.toLowerCase().trim()))
+                          .length === 0 ? (
+                          <div className="py-3 px-3 text-center text-[#817773] text-xs">
+                            No ingredient found
                           </div>
-
-                        {/* Custom Dropdown for Ingredient Name to prevent overlap & overflow */}
-                        <div className="relative" ref={ingredientDropdownRef}>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Ingredient Name <span className="text-[#DC2626]">*</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIngredientDropdownOpen(prev => !prev);
-                              setIngredientFilterText('');
-                            }}
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold flex items-center justify-between focus:outline-none focus:ring-1 focus:ring-[#B5662C] hover:bg-[#F3ECE8] transition-colors cursor-pointer text-left shadow-2xs"
-                          >
-                            <span className="truncate">{reportForm.ingredientName || 'Select Ingredient'}</span>
-                            <ChevronDown className={`w-4 h-4 text-[#8C8285] transition-transform duration-200 ${ingredientDropdownOpen ? 'rotate-180 text-[#B5662C]' : ''}`} />
-                          </button>
-
-                          {ingredientDropdownOpen && (
-                            <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#EAE3DF] rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-                              {/* Search filter inside dropdown */}
-                              <div className="p-2 border-b border-[#EAE3DF] bg-[#F8F4F2]">
-                                <div className="relative">
-                                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8C8285]" />
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    value={ingredientFilterText}
-                                    onChange={(e) => setIngredientFilterText(e.target.value)}
-                                    placeholder="Search ingredient..."
-                                    className="w-full bg-white text-[#3C3031] rounded-lg pl-8 pr-3 py-1 text-xs placeholder-[#8C8285] focus:outline-none focus:ring-1 focus:ring-[#B5662C] border border-[#EAE3DF]"
-                                  />
+                        ) : (
+                          uniqueInventoryOptions
+                            .filter(item => item.name.toLowerCase().includes(ingredientFilterText.toLowerCase().trim()))
+                            .map(item => {
+                              const isSelected = reportForm.ingredientName === item.name;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => {
+                                    handleReportFormChange('ingredientName', item.name);
+                                    setIngredientDropdownOpen(false);
+                                    setIngredientFilterText('');
+                                  }}
+                                  className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${isSelected
+                                    ? 'bg-[#B5662C]/10 text-[#B5662C] font-bold'
+                                    : 'text-[#3C3031] hover:bg-[#F8F4F2]'
+                                    }`}
+                                >
+                                  <div className="flex flex-col">
+                                    <span className="font-semibold">{item.name}</span>
+                                    <span className="text-[10px] text-[#817773] font-normal">{item.category} • Avail: {item.availableQty} {item.unit || 'Kg'}</span>
                                   </div>
-                                </div>
-
-                              {/* Scrollable list constrained to max-h-48 (no overlap!) */}
-                              <div className="max-h-48 overflow-y-auto divide-y divide-[#F1F5F9] text-xs">
-                                {inventoryItems
-                                  .filter(item => item.name.toLowerCase().includes(ingredientFilterText.toLowerCase().trim()))
-                                  .length === 0 ? (
-                                    <div className="py-3 px-3 text-center text-[#817773] text-xs">
-                                      No ingredient found
-                                      </div>
-                                  ) : (
-                                    inventoryItems
-                                      .filter(item => item.name.toLowerCase().includes(ingredientFilterText.toLowerCase().trim()))
-                                      .map(item => {
-                                        const isSelected = reportForm.ingredientName === item.name;
-                                        return (
-                                          <button
-                                            key={item.id}
-                                            type="button"
-                                            onClick={() => {
-                                              handleReportFormChange('ingredientName', item.name);
-                                              setIngredientDropdownOpen(false);
-                                              setIngredientFilterText('');
-                                            }}
-                                            className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${
-                                              isSelected
-                                                ? 'bg-[#B5662C]/10 text-[#B5662C] font-bold'
-                                                : 'text-[#3C3031] hover:bg-[#F8F4F2]'
-                                            }`}
-                                          >
-                                            <div className="flex flex-col">
-                                              <span className="font-semibold">{item.name}</span>
-                                              <span className="text-[10px] text-[#817773] font-normal">{item.category} • Avail: {item.availableQty} {item.unit || 'Kg'}</span>
-                                              </div>
-                                            {isSelected && (
-                                              <Check className="w-4 h-4 text-[#B5662C] stroke-[2.5]" />
-                                            )}
-                                          </button>
-                                        );
-                                      })
+                                  {isSelected && (
+                                    <Check className="w-4 h-4 text-[#B5662C] stroke-[2.5]" />
                                   )}
-                                </div>
-                              </div>
-                          )}
-                          </div>
-                        </div>
-
-                      {/* Row 2: Available Quantity & Required Quantity */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5 flex items-center justify-between">
-                            <span>Available Quantity</span>
-                            <span className="text-[10px] text-[#817773] font-normal">Max 6 chars (alphanumeric)</span>
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={6}
-                            value={reportForm.availableQty}
-                            onChange={(e) => handleReportFormChange('availableQty', e.target.value)}
-                            placeholder="e.g. 10 kg"
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                          />
-                          </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                            Required Quantity
-                          </label>
-                          <input
-                            type="number"
-                            value={reportForm.requiredQty}
-                            onChange={(e) => handleReportFormChange('requiredQty', e.target.value)}
-                            placeholder="15"
-                            className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
-                          />
-                          </div>
-                        </div>
-
-                      {/* Row 3: Description */}
-                      <div>
-                        <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                          Description <span className="text-[#DC2626]">*</span>
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={reportForm.description}
-                          onChange={(e) => handleReportFormChange('description', e.target.value)}
-                          placeholder="Tomatoes are not fresh, please check."
-                          className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
-                        />
-                        </div>
-
-                      {/* Row 4: Upload Image (Optional) */}
-                      <div>
-                        <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
-                          Upload Image <span className="text-[#817773] font-normal">(Optional)</span>
-                        </label>
-                        <div className="border-2 border-dashed border-[#EAE3DF] rounded-xl p-4 text-center text-xs text-[#817773] bg-[#FFF9F9] hover:bg-[#F8F4F2] transition-colors cursor-pointer group">
-                          <UploadCloud className="w-6 h-6 mx-auto text-[#B5662C] mb-1 group-hover:scale-110 transition-transform" />
-                          <p>
-                            Drag & drop image here or <span className="text-[#B5662C] underline font-semibold">Browse</span>
-                          </p>
-                          </div>
-                        </div>
-
-                      {/* Modal Footer Buttons */}
-                      <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EAE3DF]">
-                        <button
-                          type="button"
-                          onClick={() => setReportModalOpen(false)}
-                          className="bg-white hover:bg-[#F8F4F2] text-[#3C3031] border border-[#D1D5DB] font-semibold text-xs py-2 px-5 rounded-xl cursor-pointer transition-colors"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs py-2 px-5 rounded-xl flex items-center gap-2 shadow-xs cursor-pointer transition-colors"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>Submit Report</span>
-                        </button>
-                        </div>
-
-                    </form>
-
+                                </button>
+                              );
+                            })
+                        )}
+                      </div>
                     </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 2: Available Quantity & Required Quantity */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5 flex items-center justify-between">
+                    <span>Available Quantity</span>
+                    <span className="text-[10px] text-[#817773] font-normal">Max 6 chars (alphanumeric)</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={reportForm.availableQty}
+                    onChange={(e) => handleReportFormChange('availableQty', e.target.value)}
+                    placeholder="e.g. 10 kg"
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                    Required Quantity
+                  </label>
+                  <input
+                    type="number"
+                    value={reportForm.requiredQty}
+                    onChange={(e) => handleReportFormChange('requiredQty', e.target.value)}
+                    placeholder="15"
+                    className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl px-3 py-2 text-xs text-[#3C3031] font-semibold focus:outline-none focus:ring-1 focus:ring-[#B5662C]"
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: Description */}
+              <div>
+                <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                  Description <span className="text-[#DC2626]">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={reportForm.description}
+                  onChange={(e) => handleReportFormChange('description', e.target.value)}
+                  placeholder="Tomatoes are not fresh, please check."
+                  className="w-full bg-[#F8F4F2] border border-[#EAE3DF] rounded-xl p-3 text-xs text-[#3C3031] placeholder-[#817773] focus:outline-none focus:ring-1 focus:ring-[#B5662C] resize-none"
+                />
+              </div>
+
+              {/* Row 4: Upload Image (Optional) */}
+              <div>
+                <label className="block text-xs font-bold text-[#3C3031] mb-1.5">
+                  Upload Image <span className="text-[#817773] font-normal">(Optional)</span>
+                </label>
+                {reportForm.image ? (
+                  <div className="relative border border-[#EAE3DF] rounded-xl p-3 bg-[#FFF9F9] flex items-center gap-3">
+                    <img src={reportForm.image} alt="Preview" className="w-16 h-16 rounded-lg object-cover border border-[#EAE3DF]" />
+                    <div className="flex-1 min-w-0 text-xs">
+                      <p className="font-semibold text-[#3C3031] truncate">Image attached</p>
+                      <p className="text-[11px] text-[#817773] truncate">{reportForm.image.slice(0, 60)}...</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleReportFormChange('image', '')}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#DC2626] bg-[#FEE2E2] hover:bg-[#FECACA] cursor-pointer"
+                    >
+                      Remove
+                    </button>
                   </div>
-              )}
+                ) : (
+                  <label
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer?.files?.[0];
+                      if (!file || !file.type.startsWith('image/')) return;
+                      const reader = new FileReader();
+                      reader.onload = () => handleReportFormChange('image', String(reader.result || ''));
+                      reader.readAsDataURL(file);
+                    }}
+                    className="block border-2 border-dashed border-[#EAE3DF] rounded-xl p-4 text-center text-xs text-[#817773] bg-[#FFF9F9] hover:bg-[#F8F4F2] transition-colors cursor-pointer group"
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => handleReportFormChange('image', String(reader.result || ''));
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                    <UploadCloud className="w-6 h-6 mx-auto text-[#B5662C] mb-1 group-hover:scale-110 transition-transform" />
+                    <p>
+                      Drag & drop image here or <span className="text-[#B5662C] underline font-semibold">Browse</span>
+                    </p>
+                  </label>
+                )}
+              </div>
+
+              {/* Modal Footer Buttons */}
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EAE3DF]">
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(false)}
+                  className="bg-white hover:bg-[#F8F4F2] text-[#3C3031] border border-[#D1D5DB] font-semibold text-xs py-2 px-5 rounded-xl cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="bg-[#B5662C] hover:bg-[#9A4A22] text-white font-bold text-xs py-2 px-5 rounded-xl flex items-center gap-2 shadow-xs cursor-pointer transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Submit Report</span>
+                </button>
+              </div>
+
+            </form>
+
+          </div>
+        </div>
+      )}
 
       {/* ========================================================
           MODAL 3: KDS ORDER DETAILS MODAL (STREAMLINED UI, NO DUPLICATE BUTTONS)
@@ -7668,6 +8157,35 @@ export const KitchenPortal = () => {
                   <div className="mt-1">{renderOrderStatusBadge(selectedKdsOrder.status)}</div>
                 </div>
               </div>
+
+              <div className="flex items-center gap-3 min-w-0">
+                <User className="w-5 h-5 text-[#B5662C] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#817773] font-medium leading-none">Customer</p>
+                  <p className="font-bold text-sm text-[#3C3031] mt-1.5 truncate" title={selectedKdsOrder.customer}>{selectedKdsOrder.customer || 'Customer'}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-start gap-1.5">
+                <p className="text-[11px] text-[#817773] font-medium leading-none">Priority</p>
+                {renderPriorityBadge(computeOrderWaitingPriority(selectedKdsOrder, priorityNowTick, bookings, storeOrders))}
+              </div>
+
+              <div className="flex items-center gap-3 min-w-0">
+                <ChefHat className="w-5 h-5 text-[#B5662C] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#817773] font-medium leading-none">Station</p>
+                  <p className="font-bold text-sm text-[#3C3031] mt-1.5 truncate">{selectedKdsOrder.station || 'Main Course'}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <ShoppingBasket className="w-5 h-5 text-[#B5662C] shrink-0" />
+                <div>
+                  <p className="text-[11px] text-[#817773] font-medium leading-none">Total Amount</p>
+                  <p className="font-bold text-sm text-[#3C3031] mt-1.5 leading-none">{formatRupee(selectedKdsOrder.totalAmount || 0)}</p>
+                </div>
+              </div>
             </div>
 
             {/* Main Content Grid: Left Dish Table + Right Kitchen Display Details (Scrollable Body) */}
@@ -7682,19 +8200,75 @@ export const KitchenPortal = () => {
                         <th className="py-2.5 px-4 text-left font-bold">Dish Name</th>
                         <th className="py-2.5 px-4 text-center font-bold">Quantity</th>
                         <th className="py-2.5 px-4 text-left font-bold">Customization</th>
+                        <th className="py-2.5 px-3 text-center font-bold">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EAE3DF]/40">
-                      {selectedKdsOrder.items && selectedKdsOrder.items.map((it, idx) => (
-                        <tr key={idx} className="hover:bg-[#FFF5F3]/50 transition-colors">
-                          <td className="py-2.5 px-4 font-semibold text-[#3C3031] text-xs sm:text-[13px]">{it.name}</td>
-                          <td className="py-2.5 px-4 text-center font-bold text-[#3C3031] text-xs sm:text-[13px]">{it.qty}</td>
-                          <td className="py-2.5 px-4 text-[#817773] font-medium text-xs sm:text-[13px]">{it.customization || '-'}</td>
-                        </tr>
-                      ))}
+                      {selectedKdsOrder.items && selectedKdsOrder.items.map((it, idx) => {
+                        const isDishCancelled = String(it.status || '').toLowerCase() === 'cancelled';
+                        const canCancelDish = !isDishCancelled && !['Completed', 'Served', 'Cancelled'].includes(selectedKdsOrder.status);
+                        return (
+                          <tr key={it.id || idx} className={`transition-colors ${isDishCancelled ? 'bg-[#FEF2F2]/60' : 'hover:bg-[#FFF5F3]/50'}`}>
+                            <td className="py-2.5 px-4 font-semibold text-[#3C3031] text-xs sm:text-[13px]">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={isDishCancelled ? 'line-through text-[#9CA3AF]' : ''}>{it.name}</span>
+                                {isDishCancelled && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA]">
+                                    Cancelled
+                                  </span>
+                                )}
+                              </div>
+                              {isDishCancelled && it.cancelReason && (
+                                <p className="text-[11px] font-medium text-[#B91C1C] mt-0.5">
+                                  Reason: {it.cancelReason}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-center font-bold text-[#3C3031] text-xs sm:text-[13px]">{it.qty}</td>
+                            <td className="py-2.5 px-4 text-[#817773] font-medium text-xs sm:text-[13px]">
+                              {Array.from(
+                                new Map(
+                                  [it.customization, it.customizations, it.notes]
+                                    .flatMap((v) => String(v || '').split('•'))
+                                    .map((s) => s.trim())
+                                    .filter((s) => s && s !== '-' && s.toLowerCase() !== 'standard' && !s.toLowerCase().startsWith('customer qr order for table'))
+                                    .map((s) => [s.toLowerCase(), s])
+                                ).values()
+                              ).join(' • ') || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              {isDishCancelled ? (
+                                <span className="text-[11px] font-semibold text-[#DC2626]">Cancelled</span>
+                              ) : canCancelDish ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleInitiateCancelDish(selectedKdsOrder, it)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] text-[11px] font-bold cursor-pointer transition-colors"
+                                >
+                                  Cancel
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-[#817773]">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
+
+                {selectedKdsOrder.orderCustomization && (
+                  <div className="rounded-xl border border-[#E9D5FF] bg-[#FBF7FF] p-3.5 shadow-2xs space-y-2">
+                    <div className="flex items-center gap-2 text-[#6B21A8] font-bold text-xs sm:text-[13px]">
+                      <Sparkles className="w-4 h-4" />
+                      <span>Customization &amp; Food Preferences</span>
+                    </div>
+                    <div className="bg-white/90 rounded-lg p-3 border border-[#E9D5FF]/70 shadow-2xs">
+                      <p className="text-xs text-[#3C3031] leading-relaxed font-medium">{selectedKdsOrder.orderCustomization}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Customer Message Comment Box */}
                 <div className="rounded-xl border border-[#FDE68A] bg-[#FFFDF5] p-3.5 shadow-2xs space-y-2">
@@ -7709,7 +8283,7 @@ export const KitchenPortal = () => {
                   </div>
                   <div className="bg-white/90 rounded-lg p-3 border border-[#FDE68A]/70 shadow-2xs">
                     <p className="text-xs text-[#3C3031] leading-relaxed font-medium">
-                      "{selectedKdsOrder.customerNote || 'Please prepare food without peanuts. Ensure it is served fresh and hot with extra napkins.'}"
+                      {selectedKdsOrder.customerNote || 'No customer special instructions provided.'}
                     </p>
                   </div>
                 </div>
@@ -7746,8 +8320,10 @@ export const KitchenPortal = () => {
                               e.preventDefault();
                               const mins = parseInt(customTimerMinutes, 10);
                               if (!isNaN(mins) && mins > 0) {
-                                setKdsTimerSeconds(mins * 60);
+                                const nextSec = mins * 60;
+                                setKdsTimerSeconds(nextSec);
                                 setIsTimerRunning(true);
+                                syncKitchenTimerToStorage(selectedKdsOrder.id, true, nextSec);
                               }
                               setIsEditingTimer(false);
                             }}
@@ -7796,9 +8372,28 @@ export const KitchenPortal = () => {
                             {!(selectedKdsOrder.status === 'Ready' || selectedKdsOrder.status === 'Completed' || selectedKdsOrder.status === 'Served') ? (
                               <button
                                 type="button"
-                                onClick={() => setIsTimerRunning(r => !r)}
-                                className="w-7 h-7 rounded-lg bg-[#F8F4F2] hover:bg-[#EAE3DF] text-[#B5662C] flex items-center justify-center transition-colors cursor-pointer shadow-2xs shrink-0"
-                                title={isTimerRunning ? "Pause Timer" : "Resume Timer"}
+                                onClick={() => {
+                                  if (selectedKdsOrder.status === 'Pending' || selectedKdsOrder.status === 'Placed') {
+                                    return;
+                                  }
+                                  setIsTimerRunning((r) => {
+                                    const next = !r;
+                                    syncKitchenTimerToStorage(selectedKdsOrder.id, next, kdsTimerSeconds);
+                                    return next;
+                                  });
+                                }}
+                                disabled={selectedKdsOrder.status === 'Pending' || selectedKdsOrder.status === 'Placed'}
+                                className={`w-7 h-7 rounded-lg bg-[#F8F4F2] text-[#B5662C] flex items-center justify-center transition-colors shadow-2xs shrink-0 ${selectedKdsOrder.status === 'Pending' || selectedKdsOrder.status === 'Placed'
+                                  ? 'opacity-50 cursor-not-allowed'
+                                  : 'hover:bg-[#EAE3DF] cursor-pointer'
+                                  }`}
+                                title={
+                                  selectedKdsOrder.status === 'Pending' || selectedKdsOrder.status === 'Placed'
+                                    ? 'Accept order first to start timer'
+                                    : isTimerRunning
+                                      ? 'Pause Timer'
+                                      : 'Resume Timer'
+                                }
                               >
                                 {isTimerRunning ? <Pause className="w-3.5 h-3.5 fill-[#B5662C]" /> : <Play className="w-3.5 h-3.5 fill-[#B5662C]" />}
                               </button>
@@ -7820,7 +8415,11 @@ export const KitchenPortal = () => {
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => setKdsTimerSeconds(prev => Math.max(60, prev - 300))}
+                          onClick={() => {
+                            const nextSec = Math.max(60, kdsTimerSeconds - 300);
+                            setKdsTimerSeconds(nextSec);
+                            syncKitchenTimerToStorage(selectedKdsOrder.id, isTimerRunning, nextSec);
+                          }}
                           className="px-2 py-0.5 rounded-md bg-[#F8F4F2] border border-[#EAE3DF] text-[#B5662C] font-semibold hover:bg-[#EAE3DF] transition-colors cursor-pointer text-[11px]"
                           title="Subtract 5 minutes"
                         >
@@ -7828,7 +8427,11 @@ export const KitchenPortal = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setKdsTimerSeconds(prev => prev + 300)}
+                          onClick={() => {
+                            const nextSec = kdsTimerSeconds + 300;
+                            setKdsTimerSeconds(nextSec);
+                            syncKitchenTimerToStorage(selectedKdsOrder.id, isTimerRunning, nextSec);
+                          }}
                           className="px-2 py-0.5 rounded-md bg-[#F8F4F2] border border-[#EAE3DF] text-[#B5662C] font-semibold hover:bg-[#EAE3DF] transition-colors cursor-pointer text-[11px]"
                           title="Add 5 minutes"
                         >
@@ -7839,6 +8442,7 @@ export const KitchenPortal = () => {
                           onClick={() => {
                             setKdsTimerSeconds(1800);
                             setIsTimerRunning(true);
+                            syncKitchenTimerToStorage(selectedKdsOrder.id, true, 1800);
                           }}
                           className="px-2 py-0.5 rounded-md bg-white border border-[#EAE3DF] text-[#817773] hover:text-[#B5662C] hover:border-[#B5662C] transition-colors cursor-pointer text-[11px] flex items-center gap-1"
                           title="Reset to 30 minutes default"
@@ -7851,12 +8455,12 @@ export const KitchenPortal = () => {
                           onClick={() => {
                             setKdsTimerSeconds(0);
                             setIsTimerRunning(false);
+                            syncKitchenTimerToStorage(selectedKdsOrder.id, false, 0);
                           }}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs ${
-                            kdsTimerSeconds === 0
-                              ? 'bg-[#DC2626] text-white border border-[#DC2626]'
-                              : 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
-                          }`}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs ${kdsTimerSeconds === 0
+                            ? 'bg-[#DC2626] text-white border border-[#DC2626]'
+                            : 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                            }`}
                           title="Cross timer (Set to 00:00:00) to trigger Delayed status"
                         >
                           {kdsTimerSeconds === 0 ? null : <AlertTriangle className="w-3 h-3 text-red-600 shrink-0" />}
@@ -8010,46 +8614,24 @@ export const KitchenPortal = () => {
               {/* RHS: Action Buttons */}
               <div className="flex items-center gap-2.5 flex-wrap">
                 {selectedKdsOrder.status === 'Ready' ? (
-                  <>
-                    <span className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#F3E8FF] text-[#7E22CE] border border-[#E9D5FF] flex items-center gap-1.5 select-none shadow-2xs">
-                      <Clock className="w-3.5 h-3.5 text-[#7E22CE]" />
-                      <span>Ready at Pass (Awaiting Waiter Pickup)</span>
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => handleInitiateCancel(selectedKdsOrder)}
-                      className="bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer select-none"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>Cancel</span>
-                    </button>
-                  </>
+                  <span className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#F3E8FF] text-[#7E22CE] border border-[#E9D5FF] flex items-center gap-1.5 select-none shadow-2xs">
+                    <Clock className="w-3.5 h-3.5 text-[#7E22CE]" />
+                    <span>Ready at Pass (Awaiting Waiter Pickup)</span>
+                  </span>
                 ) : (selectedKdsOrder.status === 'Completed' || selectedKdsOrder.status === 'Served') ? (
                   <div className="flex items-center gap-2 text-xs font-bold text-[#15803D] bg-[#DCFCE7] px-3.5 py-2 rounded-xl border border-[#BBF7D0] shadow-2xs select-none">
                     <Check className="w-4 h-4 stroke-[3] text-[#16A34A]" />
                     <span>Order Completed (Delivered by Waiter)</span>
                   </div>
                 ) : selectedKdsOrder.status === 'On Hold' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleKdsToggleHold(selectedKdsOrder.id)}
-                      className="bg-[#15803D] hover:bg-[#166534] text-white font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <Play className="w-4 h-4 fill-white" />
-                      <span>Resume Prep</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleInitiateCancel(selectedKdsOrder)}
-                      className="bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer select-none"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>Cancel</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => handleKdsToggleHold(selectedKdsOrder.id)}
+                    className="bg-[#15803D] hover:bg-[#166534] text-white font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>Resume Prep</span>
+                  </button>
                 ) : selectedKdsOrder.status === 'Cancelled' ? (
                   <button
                     type="button"
@@ -8061,27 +8643,16 @@ export const KitchenPortal = () => {
                   </button>
                 ) : selectedKdsOrder.status === 'Pending' ? (
                   /* For Pending orders: First ACCEPT ORDER, then Mark Ready */
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleKdsAccept(selectedKdsOrder.id)}
-                      className="bg-[#15803D] hover:bg-[#166534] text-white font-bold text-xs sm:text-sm py-2.5 px-5 rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer select-none"
-                    >
-                      <Check className="w-4 h-4 stroke-[3]" />
-                      <span>Accept Order</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleInitiateCancel(selectedKdsOrder)}
-                      className="bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer select-none"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>Cancel</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => handleKdsAccept(selectedKdsOrder.id)}
+                    className="bg-[#15803D] hover:bg-[#166534] text-white font-bold text-xs sm:text-sm py-2.5 px-5 rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer select-none"
+                  >
+                    <Check className="w-4 h-4 stroke-[3]" />
+                    <span>Accept Order</span>
+                  </button>
                 ) : (
-                  /* For Accepted, Preparing, Delayed: Mark Ready, On Hold, Cancel */
+                  /* For Accepted, Preparing, Delayed: Mark Ready, On Hold */
                   <>
                     <button
                       type="button"
@@ -8100,15 +8671,6 @@ export const KitchenPortal = () => {
                       <PauseCircle className="w-4 h-4" />
                       <span>On Hold</span>
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleInitiateCancel(selectedKdsOrder)}
-                      className="bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] font-bold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer select-none"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>Cancel</span>
-                    </button>
                   </>
                 )}
               </div>
@@ -8123,24 +8685,30 @@ export const KitchenPortal = () => {
          ======================================================== */}
       {cancelModalOrder && (
         <div
-          className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
-          onClick={() => setCancelModalOrder(null)}
+          className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-hidden overscroll-contain animate-in fade-in duration-200"
+          onClick={() => {
+            setCancelModalDish(null);
+            setCancelModalOrder(null);
+          }}
         >
           <div
-            className="bg-white rounded-2xl max-w-lg w-full border border-[#FECACA] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 my-auto"
+            className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col border border-[#FECACA] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="bg-[#DC2626] text-white px-6 py-4 flex items-center justify-between">
+            <div className="bg-[#DC2626] text-white px-6 py-4 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-white" />
                 <h3 className="font-hanken font-bold text-base sm:text-lg tracking-wide text-white">
-                  Cancel Order – {cancelModalOrder.id}
+                  {cancelModalDish ? `Cancel Dish – ${cancelModalDish.name}` : `Cancel Order – ${cancelModalOrder.id}`}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setCancelModalOrder(null)}
+                onClick={() => {
+                  setCancelModalDish(null);
+                  setCancelModalOrder(null);
+                }}
                 className="text-white/80 hover:text-white transition-colors cursor-pointer p-1 rounded-lg hover:bg-white/10"
                 title="Close"
               >
@@ -8148,7 +8716,7 @@ export const KitchenPortal = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-4 bg-white">
+            <div className="p-6 space-y-4 bg-white overflow-y-auto overscroll-contain flex-1">
               {/* Order Info Summary */}
               <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-between text-xs">
                 <div>
@@ -8193,11 +8761,10 @@ export const KitchenPortal = () => {
                           setCancelReasonPreset(preset);
                           setCancelValidationError('');
                         }}
-                        className={`px-3 py-2 rounded-xl text-left font-semibold border transition-all cursor-pointer text-xs ${
-                          isSelected
-                            ? 'bg-[#FEF2F2] border-[#DC2626] text-[#DC2626] shadow-2xs ring-1 ring-[#DC2626]'
-                            : 'bg-white border-[#EAE3DF] text-[#3C3031] hover:bg-[#F8F4F2]'
-                        }`}
+                        className={`px-3 py-2 rounded-xl text-left font-semibold border transition-all cursor-pointer text-xs ${isSelected
+                          ? 'bg-[#FEF2F2] border-[#DC2626] text-[#DC2626] shadow-2xs ring-1 ring-[#DC2626]'
+                          : 'bg-white border-[#EAE3DF] text-[#3C3031] hover:bg-[#F8F4F2]'
+                          }`}
                       >
                         {preset}
                       </button>

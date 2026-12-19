@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import DateRangePopover, {
   formatDateRangeLabel,
-  matchesDateRange
+  toIsoDateKey
 } from '../../../components/common/DateRangeFilter';
+import { useAppStore } from '../../../store/store';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -24,173 +25,156 @@ import {
   XCircle
 } from 'lucide-react';
 
-const ORDER_ANALYTICS_REPORTS = [
-  {
-    id: 'OR-001',
-    date: '24 Nov 2026',
-    dateKey: 'Nov 24, 2026',
-    serviceSession: 'Dinner Peak • 07:00 PM - 10:30 PM',
-    orderType: 'Dine-In',
-    covers: 164,
-    orders: 68,
-    tablesTurned: 46,
-    avgSpendPerTable: 3607,
-    avgBillValue: 2440,
-    guestMargin: '+6.8%',
-    marginValue: 6.8,
-    turnover: 165900,
-    cancelledOrders: 1
-  },
-  {
-    id: 'OR-002',
-    date: '23 Nov 2026',
-    dateKey: 'Nov 23, 2026',
-    serviceSession: 'Dinner Peak • 07:30 PM - 11:00 PM',
-    orderType: 'Dine-In',
-    covers: 182,
-    orders: 74,
-    tablesTurned: 50,
-    avgSpendPerTable: 3696,
-    avgBillValue: 2497,
-    guestMargin: '+7.1%',
-    marginValue: 7.1,
-    turnover: 184800,
-    cancelledOrders: 0
-  },
-  {
-    id: 'OR-003',
-    date: '22 Nov 2026',
-    dateKey: 'Nov 22, 2026',
-    serviceSession: 'Lunch Rush • 01:00 PM - 03:30 PM',
-    orderType: 'Dine-In',
-    covers: 152,
-    orders: 61,
-    tablesTurned: 43,
-    avgSpendPerTable: 3516,
-    avgBillValue: 2479,
-    guestMargin: '+6.4%',
-    marginValue: 6.4,
-    turnover: 151200,
-    cancelledOrders: 2
-  },
-  {
-    id: 'OR-004',
-    date: '21 Nov 2026',
-    dateKey: 'Nov 21, 2026',
-    serviceSession: 'Evening Service • 07:00 PM - 10:00 PM',
-    orderType: 'Takeaway',
-    covers: 138,
-    orders: 56,
-    tablesTurned: 39,
-    avgSpendPerTable: 3392,
-    avgBillValue: 2363,
-    guestMargin: '+5.9%',
-    marginValue: 5.9,
-    turnover: 132300,
-    cancelledOrders: 1
-  },
-  {
-    id: 'OR-005',
-    date: '20 Nov 2026',
-    dateKey: 'Nov 20, 2026',
-    serviceSession: 'Dinner Service • 07:30 PM - 10:00 PM',
-    orderType: 'Dine-In',
-    covers: 129,
-    orders: 52,
-    tablesTurned: 37,
-    avgSpendPerTable: 3349,
-    avgBillValue: 2383,
-    guestMargin: '+5.8%',
-    marginValue: 5.8,
-    turnover: 123900,
-    cancelledOrders: 0
-  },
-  {
-    id: 'OR-006',
-    date: '19 Nov 2026',
-    dateKey: 'Nov 19, 2026',
-    serviceSession: 'Lunch Peak • 01:00 PM - 03:00 PM',
-    orderType: 'Delivery',
-    covers: 118,
-    orders: 49,
-    tablesTurned: 35,
-    avgSpendPerTable: 3240,
-    avgBillValue: 2314,
-    guestMargin: '+5.4%',
-    marginValue: 5.4,
-    turnover: 113400,
-    cancelledOrders: 1
-  },
-  {
-    id: 'OR-007',
-    date: '18 Nov 2026',
-    dateKey: 'Nov 18, 2026',
-    serviceSession: 'Dinner Service • 07:00 PM - 09:45 PM',
-    orderType: 'Dine-In',
-    covers: 134,
-    orders: 55,
-    tablesTurned: 38,
-    avgSpendPerTable: 3426,
-    avgBillValue: 2367,
-    guestMargin: '+6.0%',
-    marginValue: 6.0,
-    turnover: 130200,
-    cancelledOrders: 1
-  },
-  {
-    id: 'OR-008',
-    date: '17 Nov 2026',
-    dateKey: 'Nov 17, 2026',
-    serviceSession: 'Dinner Peak • 08:00 PM - 10:30 PM',
-    orderType: 'Dine-In',
-    covers: 145,
-    orders: 59,
-    tablesTurned: 41,
-    avgSpendPerTable: 3483,
-    avgBillValue: 2420,
-    guestMargin: '+6.3%',
-    marginValue: 6.3,
-    turnover: 142800,
-    cancelledOrders: 0
-  },
-  {
-    id: 'OR-009',
-    date: '16 Nov 2026',
-    dateKey: 'Nov 16, 2026',
-    serviceSession: 'Dinner Peak • 07:30 PM - 10:30 PM',
-    orderType: 'Dine-In',
-    covers: 170,
-    orders: 71,
-    tablesTurned: 48,
-    avgSpendPerTable: 3544,
-    avgBillValue: 2396,
-    guestMargin: '+6.6%',
-    marginValue: 6.6,
-    turnover: 170100,
-    cancelledOrders: 2
-  },
-  {
-    id: 'OR-010',
-    date: '15 Nov 2026',
-    dateKey: 'Nov 15, 2026',
-    serviceSession: 'Evening Rush • 06:30 PM - 09:30 PM',
-    orderType: 'Dine-In',
-    covers: 148,
-    orders: 60,
-    tablesTurned: 49,
-    avgSpendPerTable: 3429,
-    avgBillValue: 2800,
-    guestMargin: '+6.2%',
-    marginValue: 6.2,
-    turnover: 168000,
-    cancelledOrders: 1
-  }
-];
+const formatOrderReportDate = (isoDate) => {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+};
+
+const buildDailyOrderReports = (orders = [], payments = [], bookings = []) => {
+  const paidPaymentsByOrder = new Map();
+  (Array.isArray(payments) ? payments : []).forEach((payment) => {
+    if (String(payment?.status || '').toLowerCase() !== 'paid' || !payment.orderId) return;
+    const key = String(payment.orderId);
+    const list = paidPaymentsByOrder.get(key) || [];
+    list.push(payment);
+    paidPaymentsByOrder.set(key, list);
+  });
+
+  const bookingsById = new Map(
+    (Array.isArray(bookings) ? bookings : [])
+      .filter((b) => b?.id)
+      .map((b) => [String(b.id), b])
+  );
+
+  const reportsByDate = new Map();
+  const seenOrderIds = new Set();
+  (Array.isArray(orders) ? orders : []).forEach((order) => {
+    if (!order?.id) return;
+    const orderKey = String(order.id).trim();
+    if (!orderKey || seenOrderIds.has(orderKey)) return;
+    seenOrderIds.add(orderKey);
+    const paidPayments = paidPaymentsByOrder.get(String(order.id)) || [];
+    const rawStatus = String(order.status || '').toLowerCase();
+    const rawPayStatus = String(order.paymentStatus || '').toLowerCase();
+    const isCancelled = rawStatus === 'cancelled' || rawStatus === 'rejected';
+    const isCompleted =
+      rawPayStatus === 'paid' ||
+      paidPayments.length > 0 ||
+      (rawStatus === 'completed' && rawPayStatus !== 'failed');
+    if (!isCompleted && !isCancelled) return;
+
+    const latestPay = [...paidPayments].sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    )[0];
+    const timestamp = latestPay?.createdAt || order.updatedAt || order.createdAt || order.dateTime || order.date || '';
+    const dateKey = toIsoDateKey(timestamp) || toIsoDateKey(new Date().toISOString());
+    if (!dateKey) return;
+
+    const dayReport = reportsByDate.get(dateKey) || {
+      dateKey,
+      orders: [],
+      completedOrders: 0,
+      cancelledOrders: 0,
+      tables: new Set(),
+      customerVisits: new Map(),
+      turnover: 0,
+      hourCounts: new Map(),
+      orderTypes: new Map()
+    };
+
+    dayReport.orders.push(order);
+    if (isCancelled) {
+      dayReport.cancelledOrders += 1;
+    } else {
+      if (isCompleted) dayReport.completedOrders += 1;
+      const paymentsTotal = paidPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const orderAmount = paymentsTotal > 0 ? paymentsTotal : Math.max(0, Number(order.totalAmount) || 0);
+      dayReport.turnover += orderAmount;
+    }
+
+    const tbl = String(order.tableNumber || order.table || '').trim();
+    if (tbl) dayReport.tables.add(tbl);
+
+    const booking = order.reservationId ? bookingsById.get(String(order.reservationId)) : null;
+    const visitKey = booking
+      ? `res:${booking.id}`
+      : `visit:${order.sessionId || order.customerName || order.id}`.trim().toLowerCase();
+    if (!dayReport.customerVisits.has(visitKey)) {
+      const guestMatch = String(booking?.guests || '').match(/\d+/)?.[0];
+      const guestCount = Math.max(1, Number(booking?.guestsCount || guestMatch) || 1);
+      dayReport.customerVisits.set(visitKey, guestCount);
+    }
+
+    const parsedTs = new Date(timestamp);
+    if (!Number.isNaN(parsedTs.getTime())) {
+      const hr = parsedTs.getHours();
+      dayReport.hourCounts.set(hr, (dayReport.hourCounts.get(hr) || 0) + 1);
+    }
+
+    const oType = order.orderType || 'Dine-In';
+    dayReport.orderTypes.set(oType, (dayReport.orderTypes.get(oType) || 0) + 1);
+    reportsByDate.set(dateKey, dayReport);
+  });
+
+  return Array.from(reportsByDate.values())
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+    .map((day) => {
+      const totalOrders = day.orders.length;
+      const activeOrders = Math.max(0, totalOrders - day.cancelledOrders);
+      const turnover = Math.round(day.turnover);
+      const tablesTurned = day.tables.size || Math.max(1, activeOrders);
+      const covers = Array.from(day.customerVisits.values()).reduce((sum, c) => sum + c, 0);
+      const peakHour = Array.from(day.hourCounts.entries()).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+      const sessionLabel =
+        peakHour === undefined
+          ? 'All Day Service'
+          : peakHour < 12
+          ? 'Morning Service'
+          : peakHour < 16
+          ? 'Lunch Rush'
+          : peakHour < 19
+          ? 'Evening Service'
+          : 'Dinner Peak';
+      const timeWindow =
+        peakHour === undefined
+          ? 'Live Session'
+          : `${new Date(2000, 0, 1, peakHour).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })} - ${new Date(2000, 0, 1, (peakHour + 1) % 24).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
+      const topOrderType = Array.from(day.orderTypes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Dine-In';
+
+      return {
+        id: `OR-${day.dateKey.replace(/-/g, '')}`,
+        date: formatOrderReportDate(day.dateKey),
+        dateKey: day.dateKey,
+        serviceSession: `${sessionLabel} • ${timeWindow}`,
+        orderType: topOrderType,
+        covers,
+        orders: totalOrders,
+        completedOrders: day.completedOrders,
+        cancelledOrders: day.cancelledOrders,
+        tablesTurned,
+        avgSpendPerTable: tablesTurned > 0 ? Math.round(turnover / tablesTurned) : 0,
+        avgBillValue: activeOrders > 0 ? Math.round(turnover / activeOrders) : 0,
+        guestMargin: totalOrders > 0 ? `${Math.round((day.completedOrders / totalOrders) * 100)}%` : '0%',
+        marginValue: totalOrders > 0 ? (day.completedOrders / totalOrders) * 100 : 0,
+        turnover
+      };
+    });
+};
 
 const formatINR = (amount) => `₹${Math.round(Number(amount || 0)).toLocaleString('en-IN')}`;
 const formatAsciiINR = (amount) => `Rs. ${Math.round(Number(amount || 0)).toLocaleString('en-IN')}`;
 
 export const OrderReportsAdmin = () => {
+  const { orders = [], payments = [], bookings = [], refreshOrders, refreshPayments } = useAppStore();
+
+  useEffect(() => {
+    refreshOrders?.();
+    refreshPayments?.();
+  }, []);
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -218,9 +202,15 @@ export const OrderReportsAdmin = () => {
     };
   }, [openDropdown]);
 
+  const dailyOrderReports = useMemo(
+    () => buildDailyOrderReports(orders, payments, bookings),
+    [orders, payments, bookings]
+  );
+
   const filteredReports = useMemo(() => {
-    const list = ORDER_ANALYTICS_REPORTS.filter((r) => {
-      if (!matchesDateRange(r.dateKey, startDate, endDate)) return false;
+    const list = dailyOrderReports.filter((r) => {
+      if (startDate && r.dateKey < startDate) return false;
+      if (endDate && r.dateKey > endDate) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -235,8 +225,9 @@ export const OrderReportsAdmin = () => {
     if (!sortConfig.key) return list;
 
     return [...list].sort((a, b) => {
-      const valA = a[sortConfig.key];
-      const valB = b[sortConfig.key];
+      const sortKey = sortConfig.key === 'date' ? 'dateKey' : sortConfig.key;
+      const valA = a[sortKey];
+      const valB = b[sortKey];
       if (typeof valA === 'number' && typeof valB === 'number') {
         return sortConfig.direction === 'asc' ? valA - valB : valB - valA;
       }
@@ -246,12 +237,12 @@ export const OrderReportsAdmin = () => {
       if (strA > strB) return sortConfig.direction === 'asc' ? 1 : -1;
       return 0;
     });
-  }, [searchTerm, startDate, endDate, sortConfig]);
+  }, [dailyOrderReports, searchTerm, startDate, endDate, sortConfig]);
 
   const orderStats = useMemo(() => {
     const totalOrders = filteredReports.reduce((sum, r) => sum + r.orders, 0);
     const cancelledOrders = filteredReports.reduce((sum, r) => sum + r.cancelledOrders, 0);
-    const completedOrders = Math.max(0, totalOrders - cancelledOrders);
+    const completedOrders = filteredReports.reduce((sum, r) => sum + r.completedOrders, 0);
     const completionRate = totalOrders > 0 ? ((completedOrders / totalOrders) * 100).toFixed(1) : '0.0';
     const cancellationRate = totalOrders > 0 ? ((cancelledOrders / totalOrders) * 100).toFixed(1) : '0.0';
 
@@ -575,11 +566,7 @@ export const OrderReportsAdmin = () => {
         </div>
 
         {/* Pagination Footer */}
-        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-          <p className="text-xs text-[#7A6E71] font-medium">
-            Showing {filteredReports.length > 0 ? (safePage - 1) * itemsPerPage + 1 : 0} - {Math.min(safePage * itemsPerPage, filteredReports.length)} of {filteredReports.length} order reports
-          </p>
-
+        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
           <div className="flex items-center gap-1.5 select-none">
             <button
               type="button"

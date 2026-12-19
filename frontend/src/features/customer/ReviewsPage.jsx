@@ -95,7 +95,7 @@ export const ReviewsPage = () => {
   const { currentUser, isAuthenticated } = useAuth();
   const { reviews, setReviews } = useAppStore();
 
-  const [heroVisible, setHeroVisible] = useState(false);
+  const [heroVisible, setHeroVisible] = useState(true);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [favoriteDish, setFavoriteDish] = useState('');
@@ -285,7 +285,7 @@ export const ReviewsPage = () => {
             </div>
 
             {/* Main Title */}
-            <h2 className="font-serif font-bold text-3xl sm:text-4xl md:text-5xl text-[#3B0E17] tracking-tight">
+            <h2 className="font-hanken font-bold text-3xl sm:text-4xl md:text-5xl text-[#3B0E17] tracking-tight">
               Trusted by Food Lovers
             </h2>
 
@@ -477,7 +477,7 @@ export const ReviewsPage = () => {
               </p>
 
               {/* Main Heading */}
-              <h2 className="font-serif font-bold text-3xl sm:text-4xl md:text-5xl lg:text-[46px] text-[#3B0E17] tracking-tight leading-[1.15]">
+              <h2 className="font-hanken font-bold text-3xl sm:text-4xl md:text-5xl lg:text-[46px] text-[#3B0E17] tracking-tight leading-[1.15]">
                 More Than Just a Meal
               </h2>
 

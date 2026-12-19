@@ -3,7 +3,6 @@ import {
   X,
   CreditCard,
   QrCode,
-  Building2,
   ShieldCheck,
   CheckCircle2,
   Lock,
@@ -20,6 +19,7 @@ export const OrderPaymentModal = ({
   orderId = '',
   items = [],
   totalAmount = 0,
+  advancePaid = 0,
   customerName = 'Sophia Montgomery',
   customerEmail = 'customer@auramocha.com',
   customerPhone = '+91 98765 43210',
@@ -27,13 +27,11 @@ export const OrderPaymentModal = ({
   onPaymentSuccess,
   onViewMyOrders
 }) => {
-  const [paymentMethod, setPaymentMethod] = useState('card'); // 'card' | 'upi' | 'netbanking'
+  const [paymentMethod, setPaymentMethod] = useState('card'); // 'card' | 'upi'
   const [cardholderName, setCardholderName] = useState(customerName || '');
   const [cardNumber, setCardNumber] = useState('4532 8821 4410 8890');
-  const [cardExpiry, setCardExpiry] = useState('11/28');
   const [cardCvv, setCardCvv] = useState('412');
   const [upiId, setUpiId] = useState('customer@okaxis');
-  const [selectedBank, setSelectedBank] = useState('HDFC Bank');
   const [error, setError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [receipt, setReceipt] = useState(initialReceipt);
@@ -51,15 +49,15 @@ export const OrderPaymentModal = ({
 
   if (!isOpen) return null;
 
-  const normalizedTotal = Number(totalAmount || 0);
+  const orderSubtotal = Number(totalAmount || 0);
+  const depositDeduction = Math.max(0, Math.min(orderSubtotal, Number(advancePaid || 0)));
+  const normalizedTotal = Math.max(0, Number((orderSubtotal - depositDeduction).toFixed(2)));
   const totalQty = items.reduce((sum, item) => sum + (Number(item.qty) || 1), 0);
 
   const methodLabel =
     paymentMethod === 'upi'
       ? `UPI (${upiId.trim() || 'UPI'})`
-      : paymentMethod === 'netbanking'
-      ? `Net Banking (${selectedBank})`
-      : 'Credit / Debit Card';
+      : 'Card';
 
   const completeWithReceipt = (txnId) => {
     const newReceipt = {
@@ -83,7 +81,7 @@ export const OrderPaymentModal = ({
     e.preventDefault();
     setError('');
 
-    if (normalizedTotal <= 0) {
+    if (orderSubtotal <= 0) {
       setError('No payable items found for this order.');
       return;
     }
@@ -98,8 +96,8 @@ export const OrderPaymentModal = ({
         setError('Please enter a valid 16-digit card number.');
         return;
       }
-      if (!cardExpiry.trim() || !cardCvv.trim()) {
-        setError('Please enter card expiry and CVV.');
+      if (!cardCvv.trim() || cardCvv.trim().length < 3) {
+        setError('Please enter a valid CVV.');
         return;
       }
     } else if (paymentMethod === 'upi') {
@@ -286,14 +284,28 @@ export const OrderPaymentModal = ({
                   );
                 })}
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-[#EFE6DE] text-sm font-bold text-[#33151C]">
-                <span>Total Payable Now</span>
-                <span className="text-lg text-[#5B1123]">₹{normalizedTotal.toFixed(2)}</span>
+              <div className="pt-2 border-t border-[#EFE6DE] space-y-1.5">
+                {depositDeduction > 0 && (
+                  <>
+                    <div className="flex items-center justify-between text-xs text-[#6C5A59]">
+                      <span>Order Subtotal</span>
+                      <span className="font-semibold text-[#33151C]">₹{orderSubtotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-emerald-700 font-semibold">
+                      <span>Table Booking Deposit Deducted</span>
+                      <span>- ₹{depositDeduction.toFixed(2)}</span>
+                    </div>
+                  </>
+                )}
+                <div className="flex items-center justify-between text-sm font-bold text-[#33151C] pt-0.5">
+                  <span>Total Payable Now</span>
+                  <span className="text-lg text-[#5B1123]">₹{normalizedTotal.toFixed(2)}</span>
+                </div>
               </div>
             </div>
 
             {/* Payment Method Tabs */}
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setPaymentMethod('card')}
@@ -318,19 +330,6 @@ export const OrderPaymentModal = ({
               >
                 <QrCode className="w-4 h-4" />
                 <span>UPI / QR</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('netbanking')}
-                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1 transition-all cursor-pointer ${
-                  paymentMethod === 'netbanking'
-                    ? 'border-[#5B1123] bg-[#FDF2F4] text-[#5B1123]'
-                    : 'border-[#EFE6DE] bg-white text-[#6C5A59] hover:bg-[#FAF5F2]'
-                }`}
-              >
-                <Building2 className="w-4 h-4" />
-                <span>Net Banking</span>
               </button>
             </div>
 
@@ -357,28 +356,17 @@ export const OrderPaymentModal = ({
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE6DE] bg-[#FAF5F2] text-[#33151C] focus:outline-none focus:ring-2 focus:ring-[#5B1123]/25"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-[#33151C] mb-1">Expiry (MM/YY)</label>
-                    <input
-                      type="text"
-                      value={cardExpiry}
-                      onChange={(e) => setCardExpiry(e.target.value)}
-                      placeholder="11/28"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE6DE] bg-[#FAF5F2] text-[#33151C] focus:outline-none focus:ring-2 focus:ring-[#5B1123]/25"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#33151C] mb-1">CVV</label>
-                    <input
-                      type="password"
-                      maxLength={4}
-                      value={cardCvv}
-                      onChange={(e) => setCardCvv(e.target.value)}
-                      placeholder="•••"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE6DE] bg-[#FAF5F2] text-[#33151C] focus:outline-none focus:ring-2 focus:ring-[#5B1123]/25"
-                    />
-                  </div>
+                <div>
+                  <label className="block font-semibold text-[#33151C] mb-1">CVV</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={cardCvv}
+                    onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="•••"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE6DE] bg-[#FAF5F2] text-[#33151C] focus:outline-none focus:ring-2 focus:ring-[#5B1123]/25"
+                  />
                 </div>
               </div>
             )}
@@ -396,23 +384,6 @@ export const OrderPaymentModal = ({
                 <p className="text-[11px] text-[#6C5A59]">
                   Instant verification supported via Google Pay, PhonePe, Paytm, and BHIM UPI.
                 </p>
-              </div>
-            )}
-
-            {paymentMethod === 'netbanking' && (
-              <div className="space-y-2 text-xs">
-                <label className="block font-semibold text-[#33151C]">Select Bank</label>
-                <select
-                  value={selectedBank}
-                  onChange={(e) => setSelectedBank(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE6DE] bg-[#FAF5F2] text-[#33151C] focus:outline-none focus:ring-2 focus:ring-[#5B1123]/25"
-                >
-                  <option value="HDFC Bank">HDFC Bank</option>
-                  <option value="ICICI Bank">ICICI Bank</option>
-                  <option value="State Bank of India">State Bank of India (SBI)</option>
-                  <option value="Axis Bank">Axis Bank</option>
-                  <option value="Kotak Mahindra Bank">Kotak Mahindra Bank</option>
-                </select>
               </div>
             )}
 

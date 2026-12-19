@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import DateRangePopover, {
   formatDateRangeLabel,
-  matchesDateRange
+  toIsoDateKey
 } from '../../../components/common/DateRangeFilter';
+import { useAppStore } from '../../../store/store';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -26,163 +27,223 @@ import {
   UtensilsCrossed
 } from 'lucide-react';
 
-const DAILY_SALES_REPORTS = [
-  {
-    id: 'SR-001',
-    date: '24 Nov 2026',
-    dateKey: 'Nov 24, 2026',
-    peakTime: '07:00 PM - 10:30 PM',
-    customers: 164,
-    orders: 68,
-    netRevenue: 158000,
-    discount: 4200,
-    topChannel: 'Dine-In',
-    topPayment: 'UPI',
-    orderTypeSplit: { dineIn: 112000, takeaway: 28000, delivery: 18000 },
-    paymentSplit: { upi: 78000, card: 52000, cash: 28000 }
-  },
-  {
-    id: 'SR-002',
-    date: '23 Nov 2026',
-    dateKey: 'Nov 23, 2026',
-    peakTime: '07:30 PM - 11:00 PM',
-    customers: 182,
-    orders: 74,
-    netRevenue: 176000,
-    discount: 5100,
-    topChannel: 'Dine-In',
-    topPayment: 'Card',
-    orderTypeSplit: { dineIn: 128000, takeaway: 26000, delivery: 22000 },
-    paymentSplit: { upi: 66000, card: 82000, cash: 28000 }
-  },
-  {
-    id: 'SR-003',
-    date: '22 Nov 2026',
-    dateKey: 'Nov 22, 2026',
-    peakTime: '01:00 PM - 03:30 PM',
-    customers: 152,
-    orders: 61,
-    netRevenue: 144000,
-    discount: 3600,
-    topChannel: 'Dine-In',
-    topPayment: 'UPI',
-    orderTypeSplit: { dineIn: 98000, takeaway: 27000, delivery: 19000 },
-    paymentSplit: { upi: 72000, card: 48000, cash: 24000 }
-  },
-  {
-    id: 'SR-004',
-    date: '21 Nov 2026',
-    dateKey: 'Nov 21, 2026',
-    peakTime: '07:00 PM - 10:00 PM',
-    customers: 138,
-    orders: 56,
-    netRevenue: 126000,
-    discount: 2800,
-    topChannel: 'Takeaway',
-    topPayment: 'UPI',
-    orderTypeSplit: { dineIn: 74000, takeaway: 34000, delivery: 18000 },
-    paymentSplit: { upi: 64000, card: 38000, cash: 24000 }
-  },
-  {
-    id: 'SR-005',
-    date: '20 Nov 2026',
-    dateKey: 'Nov 20, 2026',
-    peakTime: '07:30 PM - 10:00 PM',
-    customers: 129,
-    orders: 52,
-    netRevenue: 118000,
-    discount: 2400,
-    topChannel: 'Dine-In',
-    topPayment: 'Card',
-    orderTypeSplit: { dineIn: 78000, takeaway: 22000, delivery: 18000 },
-    paymentSplit: { upi: 44000, card: 52000, cash: 22000 }
-  },
-  {
-    id: 'SR-006',
-    date: '19 Nov 2026',
-    dateKey: 'Nov 19, 2026',
-    peakTime: '01:00 PM - 03:00 PM',
-    customers: 118,
-    orders: 49,
-    netRevenue: 108000,
-    discount: 1900,
-    topChannel: 'Delivery',
-    topPayment: 'UPI',
-    orderTypeSplit: { dineIn: 56000, takeaway: 22000, delivery: 30000 },
-    paymentSplit: { upi: 58000, card: 32000, cash: 18000 }
-  },
-  {
-    id: 'SR-007',
-    date: '18 Nov 2026',
-    dateKey: 'Nov 18, 2026',
-    peakTime: '07:00 PM - 09:45 PM',
-    customers: 134,
-    orders: 55,
-    netRevenue: 124000,
-    discount: 2600,
-    topChannel: 'Dine-In',
-    topPayment: 'Cash',
-    orderTypeSplit: { dineIn: 82000, takeaway: 24000, delivery: 18000 },
-    paymentSplit: { upi: 40000, card: 36000, cash: 48000 }
-  },
-  {
-    id: 'SR-008',
-    date: '17 Nov 2026',
-    dateKey: 'Nov 17, 2026',
-    peakTime: '08:00 PM - 10:30 PM',
-    customers: 145,
-    orders: 59,
-    netRevenue: 136000,
-    discount: 3100,
-    topChannel: 'Dine-In',
-    topPayment: 'Card',
-    orderTypeSplit: { dineIn: 94000, takeaway: 24000, delivery: 18000 },
-    paymentSplit: { upi: 52000, card: 60000, cash: 24000 }
-  },
-  {
-    id: 'SR-009',
-    date: '16 Nov 2026',
-    dateKey: 'Nov 16, 2026',
-    peakTime: '07:30 PM - 10:30 PM',
-    customers: 170,
-    orders: 71,
-    netRevenue: 162000,
-    discount: 4500,
-    topChannel: 'Dine-In',
-    topPayment: 'UPI',
-    orderTypeSplit: { dineIn: 114000, takeaway: 26000, delivery: 22000 },
-    paymentSplit: { upi: 84000, card: 50000, cash: 28000 }
-  },
-  {
-    id: 'SR-010',
-    date: '15 Nov 2026',
-    dateKey: 'Nov 15, 2026',
-    peakTime: '06:30 PM - 09:30 PM',
-    customers: 148,
-    orders: 60,
-    netRevenue: 160000,
-    discount: 3800,
-    topChannel: 'Dine-In',
-    topPayment: 'Card',
-    orderTypeSplit: { dineIn: 108000, takeaway: 30000, delivery: 22000 },
-    paymentSplit: { upi: 62000, card: 70000, cash: 28000 }
-  }
-].map((row) => {
-  const tax = Math.round(row.netRevenue * 0.05);
-  const totalSales = row.netRevenue + tax;
-  const avgOrderValue = Math.round(totalSales / row.orders);
-  return {
-    ...row,
-    tax,
-    totalSales,
-    avgOrderValue
-  };
-});
-
 const formatINR = (amount) => `₹${Math.round(Number(amount || 0)).toLocaleString('en-IN')}`;
 const formatAsciiINR = (amount) => `Rs. ${Math.round(Number(amount || 0)).toLocaleString('en-IN')}`;
 
+const normalizePaymentMode = (method) => {
+  const value = String(method || '').trim().toLowerCase();
+  if (value.includes('upi') || value.includes('online') || value.includes('razorpay')) return 'UPI';
+  if (value.includes('cash')) return 'Cash';
+  if (value.includes('card')) return 'Card';
+  return 'Other';
+};
+
+const normalizeOrderType = (order) => {
+  const value = String(order.orderType || order.order_type || '').trim().toLowerCase();
+  if (value.includes('takeaway') || value.includes('take away')) return 'takeaway';
+  if (value.includes('delivery')) return 'delivery';
+  if (value.includes('dine')) return 'dineIn';
+  return order.tableNumber || order.table_number ? 'dineIn' : 'other';
+};
+
+const getOrderTimestamp = (order, paidPayments = []) => {
+  const latestPayment = [...paidPayments].sort((a, b) =>
+    new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  )[0];
+  return latestPayment?.createdAt || order.updatedAt || order.createdAt || order.dateTime || order.date || '';
+};
+
+const formatReportDate = (isoDate) => {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+};
+
+const scaleBreakdown = (amounts, totalAmount, targetAmount) => {
+  const entries = Object.entries(amounts);
+  const scaled = Object.fromEntries(entries.map(([key, value]) => [
+    key,
+    totalAmount > 0 ? Math.round((value / totalAmount) * targetAmount) : 0
+  ]));
+  const difference = targetAmount - Object.values(scaled).reduce((sum, value) => sum + value, 0);
+  if (difference && entries.length) {
+    const [largestKey] = entries.reduce((largest, entry) => entry[1] > largest[1] ? entry : largest);
+    scaled[largestKey] += difference;
+  }
+  return scaled;
+};
+
+export const buildDailySalesReports = (orders = [], payments = [], bookings = []) => {
+  const paidPaymentsByOrder = new Map();
+  const bookingsById = new Map(
+    (Array.isArray(bookings) ? bookings : [])
+      .filter((booking) => booking?.id)
+      .map((booking) => [String(booking.id), booking])
+  );
+  (Array.isArray(payments) ? payments : []).forEach((payment) => {
+    if (String(payment?.status || '').toLowerCase() !== 'paid' || !payment.orderId) return;
+    const key = String(payment.orderId);
+    const records = paidPaymentsByOrder.get(key) || [];
+    records.push(payment);
+    paidPaymentsByOrder.set(key, records);
+  });
+
+  const reportsByDate = new Map();
+  const seenOrderIds = new Set();
+  (Array.isArray(orders) ? orders : []).forEach((order) => {
+    if (!order?.id) return;
+    const orderKey = String(order.id).trim();
+    if (!orderKey || seenOrderIds.has(orderKey)) return;
+
+    const rawStatus = String(order.status || '').toLowerCase();
+    const rawPayStatus = String(order.paymentStatus || '').toLowerCase();
+    if (['cancelled', 'rejected', 'void', 'refunded'].includes(rawStatus)) return;
+
+    const isPaid = rawPayStatus === 'paid';
+    const paidPayments = paidPaymentsByOrder.get(orderKey) || [];
+    const isCompleted = rawStatus === 'completed' && rawPayStatus !== 'failed';
+    if (!isPaid && !isCompleted && paidPayments.length === 0) return;
+
+    seenOrderIds.add(orderKey);
+
+    const timestamp = getOrderTimestamp(order, paidPayments);
+    const dateKey = toIsoDateKey(timestamp) || toIsoDateKey(new Date().toISOString());
+    if (!dateKey) return;
+
+    const paymentsTotal = paidPayments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+    const grossAmount = paymentsTotal > 0 ? paymentsTotal : Math.max(0, Number(order.totalAmount) || 0);
+    const dayReport = reportsByDate.get(dateKey) || {
+      dateKey,
+      orders: [],
+      customerVisits: new Map(),
+      grossSales: 0,
+      paymentAmounts: { UPI: 0, Card: 0, Cash: 0, Other: 0 },
+      orderTypeAmounts: { dineIn: 0, takeaway: 0, delivery: 0, other: 0 },
+      hourCounts: new Map()
+    };
+
+    dayReport.orders.push(order);
+    dayReport.grossSales += grossAmount;
+    const booking = order.reservationId
+      ? bookingsById.get(String(order.reservationId))
+      : null;
+    const visitKey = booking
+      ? `reservation:${booking.id}`
+      : `visit:${order.sessionId || order.customerName || order.id}`.trim().toLowerCase();
+    if (!dayReport.customerVisits.has(visitKey)) {
+      dayReport.customerVisits.set(visitKey, 1);
+    }
+    dayReport.orderTypeAmounts[normalizeOrderType(order)] += grossAmount;
+
+    if (paidPayments.length) {
+      paidPayments.forEach((payment) => {
+        dayReport.paymentAmounts[normalizePaymentMode(payment.method)] += Number(payment.amount) || 0;
+      });
+    } else {
+      const fallbackMethod = order.paymentMethod || (isCompleted ? 'Cash' : 'Other');
+      dayReport.paymentAmounts[normalizePaymentMode(fallbackMethod)] += grossAmount;
+    }
+
+    const parsedTimestamp = new Date(timestamp);
+    if (!Number.isNaN(parsedTimestamp.getTime())) {
+      const hour = parsedTimestamp.getHours();
+      dayReport.hourCounts.set(hour, (dayReport.hourCounts.get(hour) || 0) + 1);
+    }
+    reportsByDate.set(dateKey, dayReport);
+  });
+
+  const processedOrderIds = new Set(seenOrderIds);
+  (Array.isArray(orders) ? orders : []).forEach((o) => {
+    if (o?.id) processedOrderIds.add(String(o.id).trim());
+  });
+
+  (Array.isArray(payments) ? payments : []).forEach((payment) => {
+    if (String(payment?.status || '').toLowerCase() !== 'paid') return;
+    const paymentOrderId = String(payment.orderId || '').trim();
+    if (!paymentOrderId || processedOrderIds.has(paymentOrderId)) return;
+    processedOrderIds.add(paymentOrderId);
+    const timestamp = payment.createdAt || payment.updatedAt || new Date().toISOString();
+    const dateKey = toIsoDateKey(timestamp) || toIsoDateKey(new Date().toISOString());
+    if (!dateKey) return;
+    const grossAmount = Math.max(0, Number(payment.amount) || 0);
+    if (grossAmount <= 0) return;
+
+    const dayReport = reportsByDate.get(dateKey) || {
+      dateKey,
+      orders: [],
+      customerVisits: new Map(),
+      grossSales: 0,
+      paymentAmounts: { UPI: 0, Card: 0, Cash: 0, Other: 0 },
+      orderTypeAmounts: { dineIn: 0, takeaway: 0, delivery: 0, other: 0 },
+      hourCounts: new Map()
+    };
+
+    dayReport.orders.push({ id: payment.orderId || payment.id });
+    dayReport.grossSales += grossAmount;
+    const visitKey = `payment:${payment.reservationId || payment.tableNumber || payment.id}`.toLowerCase();
+    if (!dayReport.customerVisits.has(visitKey)) {
+      dayReport.customerVisits.set(visitKey, 1);
+    }
+    dayReport.orderTypeAmounts.dineIn += grossAmount;
+    dayReport.paymentAmounts[normalizePaymentMode(payment.method)] += grossAmount;
+    const parsedTimestamp = new Date(timestamp);
+    if (!Number.isNaN(parsedTimestamp.getTime())) {
+      const hour = parsedTimestamp.getHours();
+      dayReport.hourCounts.set(hour, (dayReport.hourCounts.get(hour) || 0) + 1);
+    }
+    reportsByDate.set(dateKey, dayReport);
+  });
+
+  return Array.from(reportsByDate.values())
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+    .map((dayReport) => {
+      const totalSales = Math.round(dayReport.grossSales);
+      const tax = Math.round(totalSales * 5 / 105);
+      const netRevenue = Math.max(0, totalSales - tax);
+      const paymentSplit = scaleBreakdown(dayReport.paymentAmounts, totalSales, netRevenue);
+      const orderTypeSplit = scaleBreakdown(dayReport.orderTypeAmounts, totalSales, netRevenue);
+      const topPayment = Object.entries(dayReport.paymentAmounts)
+        .filter(([, amount]) => amount > 0)
+        .sort((a, b) => b[1] - a[1])[0]?.[0] || 'Other';
+      const topChannelKey = Object.entries(dayReport.orderTypeAmounts)
+        .filter(([, amount]) => amount > 0)
+        .sort((a, b) => b[1] - a[1])[0]?.[0] || 'other';
+      const peakHour = Array.from(dayReport.hourCounts.entries())
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+      const peakTime = peakHour === undefined
+        ? 'Time unavailable'
+        : `${new Date(2000, 0, 1, peakHour).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })} - ${new Date(2000, 0, 1, (peakHour + 1) % 24).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
+
+      return {
+        id: `SR-${dayReport.dateKey.replace(/-/g, '')}`,
+        date: formatReportDate(dayReport.dateKey),
+        dateKey: dayReport.dateKey,
+        peakTime,
+        customers: Array.from(dayReport.customerVisits.values()).reduce((sum, count) => sum + count, 0),
+        orders: dayReport.orders.length,
+        netRevenue,
+        discount: null,
+        topChannel: topChannelKey,
+        topPayment,
+        orderTypeSplit,
+        paymentSplit,
+        tax,
+        totalSales,
+        avgOrderValue: dayReport.orders.length > 0 ? Math.round(totalSales / dayReport.orders.length) : 0
+      };
+    });
+};
+
 export const SalesReportsAdmin = () => {
+  const { orders = [], payments = [], bookings = [], refreshOrders, refreshPayments } = useAppStore();
+
+  useEffect(() => {
+    refreshOrders?.();
+    refreshPayments?.();
+  }, []);
   const [searchTerm, setSearchTerm] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('All');
   const [startDate, setStartDate] = useState('');
@@ -211,12 +272,14 @@ export const SalesReportsAdmin = () => {
     };
   }, [openDropdown]);
 
-  const paymentOptions = ['All', 'UPI', 'Card', 'Cash'];
+  const dailyReports = useMemo(() => buildDailySalesReports(orders, payments, bookings), [orders, payments, bookings]);
+  const paymentOptions = ['All', 'UPI', 'Card', 'Cash', 'Other'];
 
   const filteredReports = useMemo(() => {
-    const list = DAILY_SALES_REPORTS.filter((r) => {
+    const list = dailyReports.filter((r) => {
       if (paymentFilter !== 'All' && r.topPayment !== paymentFilter) return false;
-      if (!matchesDateRange(r.dateKey, startDate, endDate)) return false;
+      if (startDate && r.dateKey < startDate) return false;
+      if (endDate && r.dateKey > endDate) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -231,8 +294,9 @@ export const SalesReportsAdmin = () => {
     if (!sortConfig.key) return list;
 
     return [...list].sort((a, b) => {
-      const valA = a[sortConfig.key];
-      const valB = b[sortConfig.key];
+      const sortKey = sortConfig.key === 'date' ? 'dateKey' : sortConfig.key;
+      const valA = a[sortKey];
+      const valB = b[sortKey];
       if (typeof valA === 'number' && typeof valB === 'number') {
         return sortConfig.direction === 'asc' ? valA - valB : valB - valA;
       }
@@ -242,7 +306,7 @@ export const SalesReportsAdmin = () => {
       if (strA > strB) return sortConfig.direction === 'asc' ? 1 : -1;
       return 0;
     });
-  }, [searchTerm, paymentFilter, startDate, endDate, sortConfig]);
+  }, [dailyReports, searchTerm, paymentFilter, startDate, endDate, sortConfig]);
 
   // A. Summary Cards (Computed dynamically from filtered date reports)
   const summaryStats = useMemo(() => {
@@ -355,7 +419,7 @@ export const SalesReportsAdmin = () => {
         ['Total Customers Visited', `${report.customers} Customers`],
         ['Total Orders Completed', `${report.orders} Orders`],
         ['Average Order Value', formatAsciiINR(report.avgOrderValue)],
-        ['Discounts Applied', formatAsciiINR(report.discount)],
+        ['Discounts Applied', report.discount === null ? 'Not tracked' : formatAsciiINR(report.discount)],
         ['Total Tax (GST 5%)', formatAsciiINR(report.tax)],
         ['Net Revenue (Excl. Tax)', formatAsciiINR(report.netRevenue)],
         ['Total Sales (Gross)', formatAsciiINR(report.totalSales)]
@@ -371,7 +435,8 @@ export const SalesReportsAdmin = () => {
       body: [
         ['Dine-In', formatAsciiINR(report.orderTypeSplit.dineIn)],
         ['Takeaway', formatAsciiINR(report.orderTypeSplit.takeaway)],
-        ['Delivery', formatAsciiINR(report.orderTypeSplit.delivery)]
+        ['Delivery', formatAsciiINR(report.orderTypeSplit.delivery)],
+        ['Other', formatAsciiINR(report.orderTypeSplit.other)]
       ],
       theme: 'striped',
       headStyles: { fillColor: [91, 17, 35], fontSize: 9 },
@@ -382,9 +447,10 @@ export const SalesReportsAdmin = () => {
       startY: doc.lastAutoTable.finalY + 8,
       head: [['Payment Method Breakdown', 'Net Revenue']],
       body: [
-        ['UPI / Online', formatAsciiINR(report.paymentSplit.upi)],
-        ['Credit / Debit Card', formatAsciiINR(report.paymentSplit.card)],
-        ['Cash', formatAsciiINR(report.paymentSplit.cash)]
+        ['UPI / Online', formatAsciiINR(report.paymentSplit.UPI)],
+        ['Credit / Debit Card', formatAsciiINR(report.paymentSplit.Card)],
+        ['Cash', formatAsciiINR(report.paymentSplit.Cash)],
+        ['Other', formatAsciiINR(report.paymentSplit.Other)]
       ],
       theme: 'striped',
       headStyles: { fillColor: [91, 17, 35], fontSize: 9 },
@@ -665,11 +731,7 @@ export const SalesReportsAdmin = () => {
         </div>
 
         {/* Pagination Bar matching Reference Image */}
-        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-          <p className="text-xs text-[#7A6E71] font-medium">
-            Showing {filteredReports.length > 0 ? (safePage - 1) * itemsPerPage + 1 : 0} - {Math.min(safePage * itemsPerPage, filteredReports.length)} of {filteredReports.length} days
-          </p>
-
+        <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
           <div className="flex items-center gap-1.5 select-none">
             <button
               type="button"
@@ -710,14 +772,9 @@ export const SalesReportsAdmin = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl border border-[#EFE6DE] p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE6DE]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#5B1123] text-white font-bold flex items-center justify-center text-xs">
-                  {viewingReport.id}
-                </div>
-                <div>
-                  <h3 className="font-bold text-base text-[#33151C]">{viewingReport.date}</h3>
-                  <p className="text-[11px] text-[#7A6E71]">Daily Sales Report • {viewingReport.peakTime}</p>
-                </div>
+              <div>
+                <h3 className="font-bold text-base text-[#33151C]">{viewingReport.date}</h3>
+                <p className="text-[11px] text-[#7A6E71]">Daily Sales Report</p>
               </div>
               <button
                 type="button"
@@ -729,12 +786,6 @@ export const SalesReportsAdmin = () => {
             </div>
 
             <div className="space-y-2 text-xs max-h-[60vh] overflow-y-auto pr-1">
-              <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
-                <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
-                  <Clock size={13} /> Peak Hours
-                </span>
-                <span className="font-semibold text-[#33151C]">{viewingReport.peakTime}</span>
-              </div>
               <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
                 <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
                   <Users size={13} /> Total Customers
@@ -750,26 +801,6 @@ export const SalesReportsAdmin = () => {
               <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
                 <span className="text-[#7A6E71]">Average Order Value</span>
                 <span className="font-semibold text-[#33151C]">{formatINR(viewingReport.avgOrderValue)}</span>
-              </div>
-              <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
-                <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
-                  <UtensilsCrossed size={13} /> Order Type Split
-                </span>
-                <span className="font-semibold text-[#33151C]">
-                  Dine-In {formatINR(viewingReport.orderTypeSplit.dineIn)} • Takeaway {formatINR(viewingReport.orderTypeSplit.takeaway)} • Delivery {formatINR(viewingReport.orderTypeSplit.delivery)}
-                </span>
-              </div>
-              <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
-                <span className="text-[#7A6E71] inline-flex items-center gap-1.5">
-                  <CreditCard size={13} /> Payment Split
-                </span>
-                <span className="font-semibold text-[#33151C]">
-                  UPI {formatINR(viewingReport.paymentSplit.upi)} • Card {formatINR(viewingReport.paymentSplit.card)} • Cash {formatINR(viewingReport.paymentSplit.cash)}
-                </span>
-              </div>
-              <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
-                <span className="text-[#7A6E71]">Discounts Given</span>
-                <span className="font-semibold text-[#DC2626]">{formatINR(viewingReport.discount)}</span>
               </div>
               <div className="flex justify-between p-3 rounded-xl bg-[#FAF4F0] border border-[#EFE6DE]">
                 <span className="text-[#7A6E71]">Total Tax (GST 5%)</span>

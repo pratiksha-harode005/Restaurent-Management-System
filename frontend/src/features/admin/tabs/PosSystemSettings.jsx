@@ -950,11 +950,7 @@ export const PosSystemSettings = ({ initialSubTab = 'pos-config' }) => {
             </div>
 
             {/* Pagination Bar */}
-            <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-between">
-              <p className="text-xs text-[#7A6E71] font-medium">
-                Showing {filteredPosRows.length > 0 ? (posSafePage - 1) * posItemsPerPage + 1 : 0} - {Math.min(posSafePage * posItemsPerPage, filteredPosRows.length)} of {filteredPosRows.length} settings
-              </p>
-
+            <div className="px-6 py-4 border-t border-[#EFE6DE]/60 flex items-center justify-end">
               <div className="flex items-center gap-1.5 select-none">
                 <button
                   type="button"
