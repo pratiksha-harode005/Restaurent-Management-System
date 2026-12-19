@@ -1,10 +1,10 @@
 // Base API Client Configuration (Connected to Django + Neon Postgres API with frontend-first fallback)
 const BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
-const requestWithFallback = async (method, url, body, fallbackResponse, extraHeaders = {}) => {
+const requestWithFallback = async (method, url, body, fallbackResponse, extraHeaders = {}, timeoutMs = 15000) => {
   const normalizedPath = url.startsWith('/api') ? url.slice(4) : url;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${BASE_URL}${normalizedPath}`, {
@@ -23,8 +23,13 @@ const requestWithFallback = async (method, url, body, fallbackResponse, extraHea
       };
     }
     return { ok: true, data, status: res.status };
-  } catch {
-    return { ...fallbackResponse, ok: false, fallback: true };
+  } catch (err) {
+    return {
+      ...fallbackResponse,
+      ok: false,
+      fallback: true,
+      error: err?.name === 'AbortError' ? 'Request timed out. Please try again.' : undefined
+    };
   } finally {
     clearTimeout(timer);
   }
