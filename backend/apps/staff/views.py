@@ -147,36 +147,44 @@ def forgot_password_send_otp(request):
     PasswordResetOTP.objects.create(email=email, otp_code=otp_code, expires_at=expires_at)
 
     smtp_configured = bool(getattr(settings, 'EMAIL_HOST_USER', '') and getattr(settings, 'EMAIL_HOST_PASSWORD', ''))
-    email_sent = False
-    if smtp_configured:
-        try:
-            send_mail(
-                subject='Lunar Dining - Password Reset OTP',
-                message=(
-                    f'Your 6-digit password reset OTP is: {otp_code}\n\n'
-                    'This code is valid for 10 minutes. If you did not request this, please ignore this email.'
-                ),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[email],
-                fail_silently=False,
-            )
-            email_sent = True
-        except Exception:
-            email_sent = False
+    if not smtp_configured:
+        PasswordResetOTP.objects.filter(email=email).delete()
+        return Response(
+            {
+                'error': (
+                    'Email service is not configured on the server. '
+                    'Please set EMAIL_HOST_USER and EMAIL_HOST_PASSWORD in the backend environment variables.'
+                )
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
-    payload = {
-        'ok': True,
-        'emailSent': email_sent,
-        'message': (
-            f'A 6-digit OTP has been sent to {email}.'
-            if email_sent
-            else f'OTP generated for {email}.'
-        ),
-    }
-    if not email_sent:
-        payload['demoOtp'] = otp_code
+    try:
+        send_mail(
+            subject='Lunar Dining - Password Reset OTP',
+            message=(
+                f'Your 6-digit password reset OTP is: {otp_code}\n\n'
+                'This code is valid for 10 minutes. If you did not request this, please ignore this email.'
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=False,
+        )
+    except Exception:
+        PasswordResetOTP.objects.filter(email=email).delete()
+        return Response(
+            {'error': 'Failed to send OTP email. Please check the server email configuration and try again.'},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
 
-    return Response(payload, status=status.HTTP_200_OK)
+    return Response(
+        {
+            'ok': True,
+            'emailSent': True,
+            'message': f'A 6-digit OTP has been sent to {email}.',
+        },
+        status=status.HTTP_200_OK,
+    )
 
 
 @api_view(['POST'])

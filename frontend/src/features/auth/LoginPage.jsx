@@ -72,7 +72,6 @@ export const LoginPage = ({ initialSignUp = false }) => {
   const [forgotStep, setForgotStep] = useState(1); // 1: Email, 2: OTP, 3: New Password
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotOtp, setForgotOtp] = useState('');
-  const [forgotDemoOtp, setForgotDemoOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -209,7 +208,6 @@ export const LoginPage = ({ initialSignUp = false }) => {
     setForgotStep(1);
     setForgotEmail(email.includes('@') ? email.trim() : '');
     setForgotOtp('');
-    setForgotDemoOtp('');
     setForgotNewPassword('');
     setForgotConfirmPassword('');
     setShowForgotPassword(false);
@@ -234,13 +232,7 @@ export const LoginPage = ({ initialSignUp = false }) => {
       setForgotError(res?.error || 'Failed to send OTP. Please try again.');
       return;
     }
-    const demoCode = res.data?.demoOtp || '';
-    setForgotDemoOtp(demoCode);
-    setForgotInfo(
-      res.data?.emailSent
-        ? `A 6-digit OTP has been sent to ${cleanEmail}.`
-        : `OTP generated for ${cleanEmail}.${demoCode ? ` (OTP: ${demoCode})` : ''}`
-    );
+    setForgotInfo(res.data?.message || `A 6-digit OTP has been sent to ${cleanEmail}.`);
     setForgotStep(2);
   };
 
@@ -899,11 +891,6 @@ export const LoginPage = ({ initialSignUp = false }) => {
                       required
                       className="w-full text-center tracking-[0.4em] font-mono font-bold text-base rounded-xl border border-[#EADBCC] bg-white px-4 py-2 text-[#2D2224] focus:outline-hidden focus:border-[#671628] focus:ring-1 focus:ring-[#671628]"
                     />
-                    {forgotDemoOtp && (
-                      <p className="text-[11px] text-[#796B6E] mt-1 text-center">
-                        OTP: <strong className="text-[#671628]">{forgotDemoOtp}</strong>
-                      </p>
-                    )}
                   </div>
 
                   <div>
