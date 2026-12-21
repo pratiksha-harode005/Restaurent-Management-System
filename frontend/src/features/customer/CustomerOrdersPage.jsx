@@ -814,6 +814,16 @@ export const CustomerOrdersPage = () => {
     });
   }, [orders, bookings, customerBookings, currentUser, userSession]);
 
+  const toLocalDateKey = (dateInput) => {
+    if (!dateInput) return '';
+    const d = new Date(dateInput);
+    if (Number.isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   // Group all orders and bookings by Request/Session (Separate Card per Request)
   const requestGroups = useMemo(() => {
     // 1. Identify active table and active booking
@@ -840,15 +850,6 @@ export const CustomerOrdersPage = () => {
     const currentBookingTable = String(currentActiveBooking.tableNo || cleanActiveTable).replace(/^Table\s*/i, '').trim();
 
     const now = new Date();
-    const toLocalDateKey = (dateInput) => {
-      if (!dateInput) return '';
-      const d = new Date(dateInput);
-      if (Number.isNaN(d.getTime())) return '';
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    };
     const todayDateKey = toLocalDateKey(now);
 
     const paidOrderIdSet = new Set(
@@ -1416,10 +1417,17 @@ export const CustomerOrdersPage = () => {
 
       const scopedOrderIdKey = `${QR_ORDER_ID_KEY}_${scope.bookingId || cleanTable || 'default'}`;
       const existingOrderId = sessionStorage.getItem(scopedOrderIdKey);
+      const todayDateKey = toLocalDateKey(new Date());
+      const bCreatedMs = Date.parse(group?.bookingDetails?.createdAt || 0) || 0;
       const isMatchingActiveOrder = (o) => {
         if (!o) return false;
         const st = String(o.status || '').toLowerCase();
-        if (st === 'cancelled' || st === 'rejected' || st === 'completed') return false;
+        const pSt = String(o.paymentStatus || '').toLowerCase();
+        if (st === 'cancelled' || st === 'rejected' || st === 'completed' || pSt === 'paid') return false;
+        const orderDateKey = toLocalDateKey(o.createdAt || o.updatedAt);
+        if (orderDateKey && todayDateKey && orderDateKey < todayDateKey) return false;
+        const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
+        if (bCreatedMs > 0 && oCreatedMs > 0 && oCreatedMs < bCreatedMs - 60000) return false;
         const oTable = normalizeTableCode(o.tableNumber || o.table);
         const matchesBooking = Boolean(
           group?.bookingId &&
@@ -1430,8 +1438,8 @@ export const CustomerOrdersPage = () => {
         return matchesBooking || matchesTable;
       };
       const existingOrder =
-        (existingOrderId ? orders?.find((o) => o.id === existingOrderId && isMatchingActiveOrder(o)) : null) ||
-        orders?.find(isMatchingActiveOrder) ||
+        (existingOrderId ? customerOrders?.find((o) => o.id === existingOrderId && isMatchingActiveOrder(o)) : null) ||
+        customerOrders?.find(isMatchingActiveOrder) ||
         null;
 
       if (existingOrder && updateOrderItems) {
@@ -1983,11 +1991,14 @@ export const CustomerOrdersPage = () => {
                     {/* RHS Action Buttons */}
                     <div className="flex items-center gap-2 w-full sm:w-auto sm:self-auto flex-wrap justify-end">
                       {group.period === 'today' ? (() => {
+                        const todayKey = toLocalDateKey(new Date());
                         const tableLiveOrders = customerOrders
                           .filter((o) => {
                             const oTable = String(o.tableNumber || '').replace(/^Table\s*/i, '').trim();
                             const gTable = String(group.tableNumber || '').replace(/^Table\s*/i, '').trim();
                             if (oTable !== gTable) return false;
+                            const oDateKey = toLocalDateKey(o.createdAt || o.updatedAt);
+                            if (oDateKey && todayKey && oDateKey < todayKey) return false;
                             const st = String(o.status || '').toLowerCase();
                             const pSt = String(o.paymentStatus || '').toLowerCase();
                             if (st === 'cancelled' || st === 'rejected') return false;

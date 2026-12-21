@@ -2,6 +2,7 @@ import random
 import time
 from decimal import Decimal
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -279,7 +280,7 @@ def orders_list_create(request):
         reservation_obj = None
         res_id = (data.get('reservationId') or data.get('bookingId') or '').strip()
         if res_id:
-            reservation_obj = Reservation.objects.filter(id=res_id).first()
+            reservation_obj = Reservation.objects.filter(Q(id=res_id) | Q(booking_ref=res_id)).first()
 
         customer_obj = None
         cust_name = str(
