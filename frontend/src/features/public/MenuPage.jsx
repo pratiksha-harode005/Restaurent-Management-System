@@ -829,7 +829,29 @@ export const MenuPage = () => {
       return bCreatedMs > 0 && oCreatedMs > 0 && oCreatedMs >= bCreatedMs - 60000;
     });
 
-    if (restored && restored.length > 0) {
+    const storedOrderId = (() => {
+      try {
+        return sessionStorage.getItem(QR_ORDER_ID_KEY) || '';
+      } catch {
+        return '';
+      }
+    })();
+    const storedOrderIsStale = Boolean(
+      storedOrderId &&
+      (!matchingOrder || String(matchingOrder.id) !== String(storedOrderId))
+    );
+    if (storedOrderIsStale) {
+      try {
+        sessionStorage.removeItem(QR_ORDER_ID_KEY);
+        sessionStorage.removeItem(QR_SELECTED_DISHES_KEY);
+        localStorage.removeItem('lunar_pending_dishes');
+        if (currentFlowScope.tableNo) {
+          localStorage.removeItem(`lunar_ordered_dishes_${currentFlowScope.tableNo}`);
+        }
+      } catch {}
+    }
+
+    if (!storedOrderIsStale && restored && restored.length > 0) {
       setSelectedDishes(restored);
       if (matchingOrder?.items?.length) {
         setPlacedDishNames(new Set(matchingOrder.items.map((d) => String(d.name || '').toLowerCase())));
