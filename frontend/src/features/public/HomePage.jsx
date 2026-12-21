@@ -203,28 +203,28 @@ export const HomePage = () => {
   const signatureDishes = [
     {
       title: "Truffle Risotto",
-      price: "$42.00",
+      price: "₹42.00",
       image: "/truffle-risotto.jpg",
       flexClass: "w-[80vw] sm:w-[300px] lg:w-auto lg:flex-[1.25] lg:min-w-0",
       imgHeight: "h-[220px] sm:h-[250px] lg:h-[260px]",
     },
     {
       title: "Slow-Cooked Osso Buco",
-      price: "$56.00",
+      price: "₹56.00",
       image: "/osso-buco.jpg",
       flexClass: "w-[72vw] sm:w-[260px] lg:w-auto lg:flex-[1.05] lg:min-w-0",
       imgHeight: "h-[190px] sm:h-[220px] lg:h-[225px]",
     },
     {
       title: "Tiramisu alla Lunar",
-      price: "$18.00",
+      price: "₹18.00",
       image: "/tiramisu-lunar.jpg",
       flexClass: "w-[65vw] sm:w-[220px] lg:w-auto lg:flex-[0.9] lg:min-w-0",
       imgHeight: "h-[160px] sm:h-[180px] lg:h-[185px]",
     },
     {
       title: "Truffle Risotto",
-      price: "$42.00",
+      price: "₹42.00",
       image: "/dish-4.jpg",
       flexClass: "w-[60vw] sm:w-[200px] lg:w-auto lg:flex-[0.8] lg:min-w-0",
       imgHeight: "h-[140px] sm:h-[155px] lg:h-[160px]",
@@ -238,11 +238,11 @@ export const HomePage = () => {
       image: '/curated-bruschetta.jpg',
       alt: 'Artisanal Bruschetta al Pomodoro with cherry tomatoes on slate',
       items: [
-        { name: 'Bruschetta al Pomodoro', price: '$12.00' },
-        { name: 'Caprese Salad', price: '$14.00' },
-        { name: 'Arancini di Riso', price: '$16.00' },
-        { name: 'Prosciutto e Melone', price: '$18.00' },
-        { name: 'Burrata with Roasted Peppers', price: '$20.00' }
+        { name: 'Bruschetta al Pomodoro', price: '₹12.00' },
+        { name: 'Caprese Salad', price: '₹14.00' },
+        { name: 'Arancini di Riso', price: '₹16.00' },
+        { name: 'Prosciutto e Melone', price: '₹18.00' },
+        { name: 'Burrata with Roasted Peppers', price: '₹20.00' }
       ]
     },
     mainCourse: {
@@ -250,11 +250,11 @@ export const HomePage = () => {
       image: '/osso-buco.jpg',
       alt: 'Slow-Cooked Osso Buco with Saffron Risotto',
       items: [
-        { name: 'Truffle Risotto', price: '$42.00' },
-        { name: 'Slow-Cooked Osso Buco', price: '$56.00' },
-        { name: 'Handcrafted Tagliatelle al Tartufo', price: '$38.00' },
-        { name: 'Pan-Seared Chilean Sea Bass', price: '$48.00' },
-        { name: 'Bistecca alla Fiorentina', price: '$65.00' }
+        { name: 'Truffle Risotto', price: '₹42.00' },
+        { name: 'Slow-Cooked Osso Buco', price: '₹56.00' },
+        { name: 'Handcrafted Tagliatelle al Tartufo', price: '₹38.00' },
+        { name: 'Pan-Seared Chilean Sea Bass', price: '₹48.00' },
+        { name: 'Bistecca alla Fiorentina', price: '₹65.00' }
       ]
     },
     desserts: {
@@ -262,11 +262,11 @@ export const HomePage = () => {
       image: '/tiramisu-lunar.jpg',
       alt: 'Tiramisu alla Lunar inside chocolate sphere',
       items: [
-        { name: 'Tiramisu alla Lunar', price: '$18.00' },
-        { name: 'Warm Dark Chocolate Fondant', price: '$16.00' },
-        { name: 'Sicilian Pistachio Cannoli', price: '$14.00' },
-        { name: 'Vanilla Bean Panna Cotta', price: '$15.00' },
-        { name: 'Artisanal Gelato Selection', price: '$12.00' }
+        { name: 'Tiramisu alla Lunar', price: '₹18.00' },
+        { name: 'Warm Dark Chocolate Fondant', price: '₹16.00' },
+        { name: 'Sicilian Pistachio Cannoli', price: '₹14.00' },
+        { name: 'Vanilla Bean Panna Cotta', price: '₹15.00' },
+        { name: 'Artisanal Gelato Selection', price: '₹12.00' }
       ]
     },
     wine: {
@@ -274,11 +274,11 @@ export const HomePage = () => {
       image: RESTAURANT_IMAGES.wineCellar,
       alt: 'Curated Italian Wine Cellar Collection',
       items: [
-        { name: 'Barolo DOCG, Marchesi di Barolo', price: '$28.00' },
-        { name: 'Brunello di Montalcino, Biondi-Santi', price: '$34.00' },
-        { name: 'Amarone della Valpolicella Classico', price: '$32.00' },
-        { name: 'Franciacorta Cuvée Prestige Brut', price: '$24.00' },
-        { name: 'Gavi di Gavi DOCG, La Scolca', price: '$20.00' }
+        { name: 'Barolo DOCG, Marchesi di Barolo', price: '₹28.00' },
+        { name: 'Brunello di Montalcino, Biondi-Santi', price: '₹34.00' },
+        { name: 'Amarone della Valpolicella Classico', price: '₹32.00' },
+        { name: 'Franciacorta Cuvée Prestige Brut', price: '₹24.00' },
+        { name: 'Gavi di Gavi DOCG, La Scolca', price: '₹20.00' }
       ]
     },
     specials: {
@@ -286,11 +286,11 @@ export const HomePage = () => {
       image: '/truffle-risotto.jpg',
       alt: 'Chef Reserve White Truffle Risotto',
       items: [
-        { name: 'Hokkaido Scallops & Imperial Caviar', price: '$54.00' },
-        { name: 'A5 Wagyu Beef Carpaccio', price: '$46.00' },
-        { name: 'Lobster Tail Thermidor with Saffron', price: '$58.00' },
-        { name: 'Black Truffle Gnocchi Dorati', price: '$44.00' },
-        { name: 'Wood-Fired Wild Turbot with Capers', price: '$52.00' }
+        { name: 'Hokkaido Scallops & Imperial Caviar', price: '₹54.00' },
+        { name: 'A5 Wagyu Beef Carpaccio', price: '₹46.00' },
+        { name: 'Lobster Tail Thermidor with Saffron', price: '₹58.00' },
+        { name: 'Black Truffle Gnocchi Dorati', price: '₹44.00' },
+        { name: 'Wood-Fired Wild Turbot with Capers', price: '₹52.00' }
       ]
     }
   };
