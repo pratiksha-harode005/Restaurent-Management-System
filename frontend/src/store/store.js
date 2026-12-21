@@ -196,20 +196,32 @@ export const AppProvider = ({ children }) => {
   // 5. Orders & Payments (Synced with Django + Neon PostgreSQL)
   const [orders, setOrders] = useState(() => getStoredItem('aura_orders', INITIAL_ORDERS));
   const [payments, setPayments] = useState(() => getStoredItem('aura_payments', []));
+  const pendingOrderCreatesRef = React.useRef(new Map());
 
   const refreshOrders = async () => {
     const res = await apiClient.get('/orders/');
     if (res?.ok && Array.isArray(res.data?.orders)) {
       const serverList = res.data.orders;
+      const nowMs = Date.now();
+      const serverIds = new Set(serverList.map((o) => String(o?.id || '')));
+      const pendingExtras = [];
+      pendingOrderCreatesRef.current.forEach((entry, id) => {
+        if (!entry || entry.expiresAt < nowMs || serverIds.has(String(id))) {
+          pendingOrderCreatesRef.current.delete(id);
+        } else {
+          pendingExtras.push(entry.order);
+        }
+      });
+      const mergedList = pendingExtras.length > 0 ? [...pendingExtras, ...serverList] : serverList;
       setOrders((prev) => {
         try {
-          if (JSON.stringify(prev) === JSON.stringify(serverList)) return prev;
+          if (JSON.stringify(prev) === JSON.stringify(mergedList)) return prev;
         } catch {
           // fall through to update
         }
-        return serverList;
+        return mergedList;
       });
-      return serverList;
+      return mergedList;
     }
     return null;
   };
@@ -556,7 +568,11 @@ export const AppProvider = ({ children }) => {
     // Recalculate Session Bill
     const orderSum = items.reduce((sum, it) => sum + (it.price * (it.qty || 1)), 0);
 
-    // Add Order optimistically
+    // Add Order optimistically and protect from 3s polling overwrite until backend confirms
+    pendingOrderCreatesRef.current.set(orderId, {
+      order: newOrder,
+      expiresAt: Date.now() + 15000,
+    });
     setOrders(prev => [newOrder, ...prev]);
 
     // Sync to Django + Neon Postgres API atomically
@@ -574,6 +590,7 @@ export const AppProvider = ({ children }) => {
       }
     ).then((res) => {
       if (res?.ok && res.data?.order) {
+        pendingOrderCreatesRef.current.delete(orderId);
         const mergedOrder = {
           ...res.data.order,
           userId: res.data.order.userId || userId,
