@@ -4265,7 +4265,7 @@ export const WaiterPortal = () => {
 
                     {billingFilterDropdownOpen && (
                       <div className="absolute right-0 mt-1.5 w-40 bg-white rounded-xl border border-[#EFE5DE] shadow-xl py-1.5 z-30">
-                        {['All', 'Paid', 'Pending', 'Open'].map(st => (
+                        {['All', 'Paid', 'Pending'].map(st => (
                           <button
                             key={st}
                             type="button"
