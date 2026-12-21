@@ -1120,7 +1120,7 @@ export const WaiterPortal = () => {
   }, []);
 
   // States for My Orders Page (Reference Screenshot)
-  const [myOrdersList, setMyOrdersList] = useState(INITIAL_MY_ORDERS);
+  const [myOrdersList, setMyOrdersList] = useState([]);
   const [myOrdersStatusFilter, setMyOrdersStatusFilter] = useState('All Orders');
   const [myOrdersSearchQuery, setMyOrdersSearchQuery] = useState('');
   const [myOrdersTableFilter, setMyOrdersTableFilter] = useState('All');
@@ -1685,8 +1685,7 @@ export const WaiterPortal = () => {
         notes: String(ord.customerNote || ord.note || '').trim()
       };
     });
-    const liveIds = new Set(mapped.map((m) => m.id));
-    setMyOrdersList([...mapped, ...INITIAL_MY_ORDERS.filter((m) => !liveIds.has(m.id))]);
+    setMyOrdersList(mapped);
     setSelectedViewOrder((prev) => {
       if (!prev) return null;
       const updated = mapped.find((m) => m.id === prev.id);
@@ -2014,7 +2013,7 @@ export const WaiterPortal = () => {
       const aDone = ['completed', 'cancelled'].includes(String(a.status || '').toLowerCase());
       const bDone = ['completed', 'cancelled'].includes(String(b.status || '').toLowerCase());
       if (aDone !== bDone) return aDone ? 1 : -1;
-      return 0;
+      return (Date.parse(b.updatedAt || b.createdAt || 0) || 0) - (Date.parse(a.updatedAt || a.createdAt || 0) || 0);
     });
     return activeFirst.slice(0, 5).map((ord) => {
       const count = Array.isArray(ord.itemDetails) && ord.itemDetails.length > 0
