@@ -1701,136 +1701,35 @@ export const WaiterPortal = () => {
 
   // Exact 9 Tables Data matching Reference Image 1 (synced with Manager assignments)
   const rawAssigned9TablesData = useMemo(() => {
-    const baseTables = [
-      {
-        id: 1,
-        tableNo: 'T01',
-        number: 1,
+    const storeTablesByNo = new Map(
+      (Array.isArray(tables) ? tables : []).map((t) => [
+        normalizeTableNumber(t.number || t.table_number || t.id),
+        t
+      ])
+    );
+    const defaultCapacities = {
+      T01: 4, T02: 4, T03: 2, T04: 6, T05: 4, T06: 2, T07: 4, T08: 4,
+      T09: 2, T10: 6, T11: 2, T12: 4, T13: 4, T14: 2, T15: 6, T16: 4
+    };
+    const baseTables = Array.from({ length: 16 }, (_, idx) => {
+      const num = idx + 1;
+      const tableNo = `T${String(num).padStart(2, '0')}`;
+      const storeTbl = storeTablesByNo.get(tableNo);
+      const capacity = Number(storeTbl?.capacity || defaultCapacities[tableNo] || 4);
+      const rawSection = storeTbl?.diningType || storeTbl?.section || storeTbl?.area || (num === 4 || num >= 13 ? 'Outdoor' : 'Indoor');
+      const section = String(rawSection).toLowerCase().includes('outdoor') ? 'Outdoor' : 'Indoor';
+      return {
+        id: num,
+        tableNo,
+        number: num,
         status: 'Available',
         stage: 'Available',
-        seats: '4 Seats',
-        capacity: 4,
+        seats: `${capacity} Seats`,
+        capacity,
         floor: 'Floor 1',
-        section: 'Indoor'
-      },
-      {
-        id: 2,
-        tableNo: 'T02',
-        number: 2,
-        status: 'Occupied',
-        stage: 'Preparing',
-        seats: '4 Seats',
-        capacity: 4,
-        floor: 'Floor 1',
-        section: 'Indoor',
-        customer: {
-          name: 'Daniel Kim',
-          guests: '2 People'
-        },
-        seatingTime: '07:15 PM',
-        specialRequests: 'Less spicy',
-        serviceRequests: 'Extra plates'
-      },
-      {
-        id: 3,
-        tableNo: 'T03',
-        number: 3,
-        status: 'Available',
-        stage: 'Available',
-        seats: '2 Seats',
-        capacity: 2,
-        floor: 'Floor 1',
-        section: 'Indoor'
-      },
-      {
-        id: 4,
-        tableNo: 'T04',
-        number: 4,
-        status: 'Reserved',
-        stage: 'Reserved',
-        seats: '6 Seats',
-        capacity: 6,
-        floor: 'Floor 1',
-        section: 'Outdoor',
-        reservationTime: '7:30 PM',
-        customer: {
-          name: 'Sophia Montgomery',
-          guests: '6 People'
-        },
-        seatingTime: '08:00 PM',
-        specialRequests: 'Window view requested',
-        serviceRequests: 'High chair needed'
-      },
-      {
-        id: 5,
-        tableNo: 'T05',
-        number: 5,
-        status: 'Available',
-        stage: 'Available',
-        seats: '4 Seats',
-        capacity: 4,
-        floor: 'Floor 1',
-        section: 'Indoor'
-      },
-      {
-        id: 6,
-        tableNo: 'T06',
-        number: 6,
-        status: 'Occupied',
-        stage: 'Order Pending',
-        seats: '2 Seats',
-        capacity: 2,
-        floor: 'Floor 1',
-        section: 'Indoor',
-        customer: {
-          name: 'Elena Rostova',
-          guests: '2 People'
-        },
-        seatingTime: '07:20 PM',
-        specialRequests: 'No garlic in salad',
-        serviceRequests: 'Warm water'
-      },
-      {
-        id: 7,
-        tableNo: 'T07',
-        number: 7,
-        status: 'Available',
-        stage: 'Available',
-        seats: '4 Seats',
-        capacity: 4,
-        floor: 'Floor 1',
-        section: 'Indoor'
-      },
-      {
-        id: 8,
-        tableNo: 'T08',
-        number: 8,
-        status: 'Occupied',
-        stage: 'Preparing',
-        seats: '4 Seats',
-        capacity: 4,
-        floor: 'Floor 1',
-        section: 'Indoor',
-        customer: {
-          name: 'Marcus Brody',
-          guests: '4 People'
-        },
-        seatingTime: '07:40 PM',
-        specialRequests: 'Medium rare',
-        serviceRequests: 'Water refill'
-      },
-      {
-        id: 9,
-        tableNo: 'T09',
-        number: 9,
-        status: 'Available',
-        stage: 'Available',
-        seats: '2 Seats',
-        capacity: 2,
-        floor: 'Floor 1',
-        section: 'Indoor'
-      }
-    ];
+        section
+      };
+    });
 
     const reservationRowsByNumber = new Map(
       buildReservationMonitoringRows(bookings).map((row) => [row.id, row])
@@ -1936,8 +1835,8 @@ export const WaiterPortal = () => {
               id: baseTable?.id || numericId,
               tableNo: tableNumber,
               number: numericId,
-              status: tableInfo.status || baseTable?.status || 'Available',
-              stage: tableInfo.status || baseTable?.stage || 'Available',
+              status: 'Available',
+              stage: 'Available',
               capacity,
               seats: `${capacity} Seats`,
               floor: baseTable?.floor || 'Floor 1',
@@ -1979,8 +1878,8 @@ export const WaiterPortal = () => {
               capacity: assignedCapacity,
               seats: `${assignedCapacity} Seats`,
               section: entry.section === 'Private Dining' ? 'Indoor' : entry.section || table.section,
-              status: entry.status || table.status,
-              stage: entry.status || table.stage,
+              status: 'Available',
+              stage: 'Available',
               assignedWaiter: entry.assignedWaiter,
               ...getWaiterAssignmentSchedule(entry)
             });
@@ -1994,8 +1893,8 @@ export const WaiterPortal = () => {
                 id: numericId,
                 tableNo: entry.number,
                 number: numericId,
-                status: entry.status || 'Available',
-                stage: entry.status || 'Available',
+                status: 'Available',
+                stage: 'Available',
                 seats: `${entry.capacity || 4} Seats`,
                 capacity: Number(entry.capacity || 4),
                 floor: 'Floor 1',
@@ -2022,7 +1921,7 @@ export const WaiterPortal = () => {
           workingDays: [...WAITER_WORKING_DAY_OPTIONS]
         }))
       : [];
-  }, [waiterAssignmentTick, bookings, profileData.name]);
+  }, [waiterAssignmentTick, bookings, tables, profileData.name]);
 
   const assigned9TablesData = useMemo(() => {
     return rawAssigned9TablesData.map((table) => {
