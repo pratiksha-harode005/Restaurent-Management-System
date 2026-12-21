@@ -668,6 +668,35 @@ export const MenuPage = () => {
     setVerifiedQrSession(restoredPayload);
   }, [verifiedQrSession, isAuthenticated, currentUser, bookingWithActiveOrder]);
 
+  // Clear any falsely deactivated Confirmed bookings from localStorage (e.g. from earlier historical-table-order bug)
+  useEffect(() => {
+    if (!Array.isArray(bookings) || bookings.length === 0) return;
+    try {
+      const raw = localStorage.getItem(DEACTIVATED_QR_KEY);
+      if (!raw) return;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list) || list.length === 0) return;
+      const allOrders = Array.isArray(orders) ? orders : [];
+      const cleaned = list.filter((entry) => {
+        const bId = String(entry?.bookingId || '').trim();
+        if (!bId) return false;
+        const b = bookings.find((bk) => String(bk.id) === bId || String(bk.bookingRef) === bId);
+        if (!b) return true;
+        const st = String(b.status || '').toLowerCase();
+        if (st === 'completed' || st === 'cancelled') return true;
+        const hasOwnCompletedOrder = allOrders.some((o) => {
+          const matchesId = (o.reservationId && String(o.reservationId) === bId) || (o.bookingId && String(o.bookingId) === bId);
+          return matchesId && String(o.status || '').toLowerCase() === 'completed';
+        });
+        return hasOwnCompletedOrder;
+      });
+      if (cleaned.length !== list.length) {
+        localStorage.setItem(DEACTIVATED_QR_KEY, JSON.stringify(cleaned));
+        setQrSyncTick((t) => t + 1);
+      }
+    } catch {}
+  }, [bookings, orders]);
+
   // Deactivate QR & clear old selected dishes once the table's order is Completed & Paid
   useEffect(() => {
     if (!verifiedQrSession || !isAuthenticated || !currentUser) return;
@@ -678,26 +707,17 @@ export const MenuPage = () => {
         .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.orderId)
         .map((p) => String(p.orderId))
     );
-    const paidBookingIds = new Set(
-      (payments || [])
-        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.bookingId)
-        .map((p) => String(p.bookingId))
-    );
-    const paidTables = new Set(
-      (payments || [])
-        .filter((p) => String(p?.status || '').toLowerCase() === 'paid' && p?.tableNumber)
-        .map((p) => normalizeTableCode(p.tableNumber))
-    );
     const matchingBooking = (Array.isArray(bookings) ? bookings : []).find((b) => b.id === qrBookingId);
-    const bookingIsPaid =
-      String(matchingBooking?.paymentStatus || '').toLowerCase() === 'paid' ||
-      (qrBookingId && paidBookingIds.has(String(qrBookingId)));
+    const bCreatedMs = Date.parse(matchingBooking?.createdAt || 0) || 0;
     const matchingOrders = (Array.isArray(orders) ? orders : []).filter((o) => {
+      if (o.reservationId || o.bookingId) {
+        return Boolean(qrBookingId && (o.reservationId === qrBookingId || o.bookingId === qrBookingId));
+      }
       const oTable = normalizeTableCode(o.tableNumber || o.table);
-      return (
-        (qrBookingId && (o.reservationId === qrBookingId || o.bookingId === qrBookingId)) ||
-        (qrTable && oTable && oTable === qrTable)
-      );
+      if (!qrTable || !oTable || oTable !== qrTable) return false;
+      const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
+      if (bCreatedMs > 0 && oCreatedMs > 0) return oCreatedMs >= bCreatedMs - 60000;
+      return false;
     });
     const hasOpenOrder = matchingOrders.some((o) => {
       const st = String(o.status || '').toLowerCase();
@@ -705,12 +725,9 @@ export const MenuPage = () => {
     });
     const hasCompletedPaidOrder = matchingOrders.some((o) => {
       const st = String(o.status || '').toLowerCase();
-      const oTable = normalizeTableCode(o.tableNumber || o.table);
       const isPaid =
         String(o.paymentStatus || '').toLowerCase() === 'paid' ||
-        (o.id && paidOrderIds.has(String(o.id))) ||
-        bookingIsPaid ||
-        (oTable && paidTables.has(oTable));
+        (o.id && paidOrderIds.has(String(o.id)));
       return st === 'completed' && isPaid;
     });
     const isBookingCompleted =

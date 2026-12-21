@@ -81,6 +81,8 @@ export const AppRoutes = () => {
         <Route path="/blogs" element={<BlogsPage />} />
         <Route path="/qr" element={<TableQRCodesPage />} />
         <Route path="/table-qr" element={<TableQRCodesPage />} />
+        <Route path="/customer/qr" element={<TableQRCodesPage />} />
+        <Route path="/customer/bookings/qr" element={<TableQRCodesPage />} />
 
         {/* Reservation Routes (Protected for Customer & Admin) */}
         <Route
