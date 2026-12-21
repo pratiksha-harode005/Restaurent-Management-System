@@ -4670,7 +4670,7 @@ export const WaiterPortal = () => {
             <div className="flex justify-between items-center border-b border-[#F4EDE8] px-5 sm:px-6 pt-5 sm:pt-6 pb-4 shrink-0">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-[#7A6E71]">Floor POS Ticket</span>
-                <h3 className="font-serif text-2xl font-bold text-[#4A1525]">
+                <h3 className="font-hanken text-2xl font-bold tracking-tight text-[#4A1525]">
                   Take Order for Table T{String(selectedTableNumber).padStart(2, '0')}
                 </h3>
               </div>
