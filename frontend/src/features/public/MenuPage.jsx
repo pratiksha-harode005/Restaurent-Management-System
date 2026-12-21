@@ -393,6 +393,7 @@ export const MenuPage = () => {
   const [customizationDropdownOpen, setCustomizationDropdownOpen] = useState(false);
   const [orderToast, setOrderToast] = useState(null);
   const [qrBanner, setQrBanner] = useState(null);
+  const [qrSyncedOnce, setQrSyncedOnce] = useState(false);
 
   useEffect(() => {
     if (!openFilterDropdown) return;
@@ -520,9 +521,15 @@ export const MenuPage = () => {
 
     let cancelled = false;
     const syncAndVerify = async () => {
-      if (userActiveBookings.length === 0 || !userActiveBookings.some((b) => normalizeTableCode(b.table || b.tableNo) === tableParam)) {
+      const hasMatchedNow = userActiveBookings.some(
+        (b) => normalizeTableCode(b.table || b.tableNo) === tableParam
+      );
+      if (!hasMatchedNow && !qrSyncedOnce) {
         await Promise.all([refreshBookings?.(), refreshOrders?.()]);
-        if (cancelled) return;
+        if (!cancelled) {
+          setQrSyncedOnce(true);
+        }
+        return;
       }
 
       if (userActiveBookings.length === 0) {
@@ -587,7 +594,7 @@ export const MenuPage = () => {
 
     syncAndVerify();
     return () => { cancelled = true; };
-  }, [isQrScan, tableParam, isAuthenticated, currentUser, userActiveBookings, primaryBookedTable, verifiedQrSession]);
+  }, [isQrScan, tableParam, isAuthenticated, currentUser, userActiveBookings, primaryBookedTable, verifiedQrSession, qrSyncedOnce]);
 
   // Clear local QR verification if user logs out or switches account
   useEffect(() => {
