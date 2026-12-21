@@ -2895,8 +2895,8 @@ export const WaiterPortal = () => {
                     </button>
 
                     {tableFilterDropdownOpen && (
-                      <div className="absolute right-0 mt-1.5 w-44 bg-white rounded-xl border border-[#EFE5DE] shadow-xl py-1.5 z-30">
-                        {['All', 'T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map(tbl => (
+                      <div className="absolute right-0 mt-1.5 w-44 max-h-64 overflow-y-auto bg-white rounded-xl border border-[#EFE5DE] shadow-xl py-1.5 z-30">
+                        {['All', ...Array.from({ length: 16 }, (_, idx) => `T${String(idx + 1).padStart(2, '0')}`)].map(tbl => (
                           <button
                             key={tbl}
                             type="button"
