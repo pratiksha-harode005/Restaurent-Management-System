@@ -812,16 +812,21 @@ export const MenuPage = () => {
       currentFlowScope.tableNo
     );
     const activeOrders = Array.isArray(orders) ? orders : [];
+    const bCreatedMs = Date.parse(verifiedBooking?.createdAt || 0) || 0;
     const matchingOrder = activeOrders.find((o) => {
       const st = String(o.status || '').toLowerCase();
       const pSt = String(o.paymentStatus || '').toLowerCase();
       if (st === 'cancelled' || st === 'rejected' || st === 'completed' || pSt === 'paid') return false;
+      if (o.reservationId || o.bookingId) {
+        return (
+          o.reservationId === currentFlowScope.bookingId ||
+          o.bookingId === currentFlowScope.bookingId
+        );
+      }
       const oTable = normalizeTableCode(o.tableNumber || o.table);
-      return (
-        (o.reservationId && o.reservationId === currentFlowScope.bookingId) ||
-        (o.bookingId && o.bookingId === currentFlowScope.bookingId) ||
-        (currentFlowScope.tableNo && oTable && oTable === currentFlowScope.tableNo)
-      );
+      if (!currentFlowScope.tableNo || !oTable || oTable !== currentFlowScope.tableNo) return false;
+      const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
+      return bCreatedMs > 0 && oCreatedMs > 0 && oCreatedMs >= bCreatedMs - 60000;
     });
 
     if (restored && restored.length > 0) {
