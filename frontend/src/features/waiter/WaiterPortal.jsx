@@ -3922,10 +3922,30 @@ export const WaiterPortal = () => {
                                   </span>
                                   Ready
                                 </span>
-                              ) : (
+                              ) : ord.status === 'Served' ? (
                                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#F3E8FF] text-[#6B21A8]">
                                   <Eye className="w-3.5 h-3.5 text-[#6B21A8]" />
                                   Served
+                                </span>
+                              ) : ord.status === 'Completed' ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#ECFDF5] text-[#047857]">
+                                  <Check className="w-3.5 h-3.5 text-[#047857]" />
+                                  Completed
+                                </span>
+                              ) : ord.status === 'On Hold' || ord.status === 'Delayed' ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FFEDD5] text-[#9A3412]">
+                                  <Clock className="w-3.5 h-3.5 text-[#9A3412]" />
+                                  {ord.status}
+                                </span>
+                              ) : ord.status === 'Cancelled' ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FFE4E6] text-[#9F1239]">
+                                  <X className="w-3.5 h-3.5 text-[#9F1239]" />
+                                  Cancelled
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#F3F4F6] text-[#374151]">
+                                  <Clock className="w-3.5 h-3.5 text-[#6B7280]" />
+                                  {ord.status || 'Pending'}
                                 </span>
                               )}
                             </td>
