@@ -484,7 +484,7 @@ export const MenuPage = () => {
         (currentUser.email && b.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
         (currentUser.name && b.customerName?.toLowerCase() === currentUser.name.toLowerCase())
       );
-    });
+    }).sort((a, b) => (Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0));
   }, [isAuthenticated, currentUser, bookings, orders, payments, qrSyncTick]);
 
   const primaryBooking = userActiveBookings[0] || null;
@@ -505,45 +505,50 @@ export const MenuPage = () => {
       return;
     }
 
-    if (userActiveBookings.length === 0) {
-      clearAllOrderFlowStorage();
-      setVerifiedQrSession(null);
-      setSelectedDishes([]);
-      setPlacedDishNames(new Set());
-      setOrderStage('selecting');
-      setPaymentReceipt(null);
-      setQrBanner({
-        type: 'need_booking',
-        message: `This QR code is deactivated or no active booking was found for Table ${tableParam}. Please book a table first.`
-      });
-      return;
-    }
-
-    const matchedBooking = userActiveBookings.find(
-      (b) => normalizeTableCode(b.table || b.tableNo) === tableParam
-    );
-
-    if (!matchedBooking) {
-      setQrBanner({
-        type: 'wrong_table',
-        expectedTable: primaryBookedTable,
-        scannedTable: tableParam,
-        message: `This QR code is for Table ${tableParam}, whereas your reservation is for Table ${primaryBookedTable}. Please scan the QR code on Table ${primaryBookedTable}.`
-      });
-      return;
-    }
-
-    if (
-      verifiedQrSession?.userId === currentUser.id &&
-      verifiedQrSession?.tableNo === tableParam &&
-      verifiedQrSession?.bookingId === matchedBooking.id
-    ) {
-      setQrBanner(null);
-      return;
-    }
-
     let cancelled = false;
-    const verifyWithServer = async () => {
+    const syncAndVerify = async () => {
+      if (userActiveBookings.length === 0 || !userActiveBookings.some((b) => normalizeTableCode(b.table || b.tableNo) === tableParam)) {
+        await Promise.all([refreshBookings?.(), refreshOrders?.()]);
+        if (cancelled) return;
+      }
+
+      if (userActiveBookings.length === 0) {
+        clearAllOrderFlowStorage();
+        setVerifiedQrSession(null);
+        setSelectedDishes([]);
+        setPlacedDishNames(new Set());
+        setOrderStage('selecting');
+        setPaymentReceipt(null);
+        setQrBanner({
+          type: 'need_booking',
+          message: `This QR code is deactivated or no active booking was found for Table ${tableParam}. Please book a table first.`
+        });
+        return;
+      }
+
+      const matchedBooking = userActiveBookings.find(
+        (b) => normalizeTableCode(b.table || b.tableNo) === tableParam
+      );
+
+      if (!matchedBooking) {
+        setQrBanner({
+          type: 'wrong_table',
+          expectedTable: primaryBookedTable,
+          scannedTable: tableParam,
+          message: `This QR code is for Table ${tableParam}, whereas your reservation is for Table ${primaryBookedTable}. Please scan the QR code on Table ${primaryBookedTable}.`
+        });
+        return;
+      }
+
+      if (
+        verifiedQrSession?.userId === currentUser.id &&
+        verifiedQrSession?.tableNo === tableParam &&
+        verifiedQrSession?.bookingId === matchedBooking.id
+      ) {
+        setQrBanner(null);
+        return;
+      }
+
       if (validateTableQR) {
         const res = await validateTableQR(tableParam, `${matchedBooking.id}-QR-${tableParam}`);
         if (cancelled) return;
@@ -567,7 +572,7 @@ export const MenuPage = () => {
       setQrBanner(null);
     };
 
-    verifyWithServer();
+    syncAndVerify();
     return () => { cancelled = true; };
   }, [isQrScan, tableParam, isAuthenticated, currentUser, userActiveBookings, primaryBookedTable, verifiedQrSession]);
 
