@@ -469,14 +469,6 @@ export const LoginPage = ({ initialSignUp = false }) => {
         {/* -------------------- VIEW 1: LOGIN CARD -------------------- */}
         {!isSignUp ? (
           <div className="animate-in fade-in duration-150">
-            {/* Notice Alert Banner */}
-            <div className="mb-2 sm:mb-2.5 px-2.5 py-1 sm:px-3 sm:py-1.5 bg-[#FEECEC] border border-[#FCD6D6] rounded-xl flex items-center justify-center gap-1.5 text-center">
-              <Lock className="w-3.5 h-3.5 text-[#671628] shrink-0" />
-              <span className="text-[10.5px] sm:text-[11px] font-semibold text-[#671628]">
-                Please log in to your Customer account to reserve a table.
-              </span>
-            </div>
-
             {/* One-Click Portal Testing Access Divider */}
             <div className="relative flex items-center justify-center my-2 sm:my-2.5">
               <div className="grow border-t border-[#EADBCC]" />
