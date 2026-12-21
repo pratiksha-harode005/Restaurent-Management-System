@@ -797,6 +797,19 @@ export const CustomerOrdersPage = () => {
       if (currentName && o.customerName && String(o.customerName).trim().toLowerCase() === currentName) return true;
       if (currentName && o.placedBy && String(o.placedBy).toLowerCase() === `customer (${currentName})`) return true;
       if (userSession && o.sessionId && o.sessionId === userSession.sessionId) return true;
+      const oTable = normalizeTableCode(o.tableNumber || o.table);
+      if (oTable) {
+        const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
+        const matchesCustomerActiveTable = customerBookings.some((b) => {
+          const st = String(b.status || '').toLowerCase();
+          if (st === 'cancelled' || st === 'completed') return false;
+          const bTable = normalizeTableCode(b.tableNo || b.table);
+          if (!bTable || bTable !== oTable) return false;
+          const bCreatedMs = Date.parse(b.createdAt || 0) || 0;
+          return !bCreatedMs || !oCreatedMs || oCreatedMs >= bCreatedMs - 60000;
+        });
+        if (matchesCustomerActiveTable) return true;
+      }
       return false;
     });
   }, [orders, bookings, customerBookings, currentUser, userSession]);

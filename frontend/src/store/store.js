@@ -535,6 +535,7 @@ export const AppProvider = ({ children }) => {
       waiter,
       placedBy,
       time: "Just now",
+      createdAt: new Date().toISOString(),
       status: "Placed",
       paymentStatus: "Pending",
       rejectReason: "",
@@ -573,7 +574,14 @@ export const AppProvider = ({ children }) => {
       }
     ).then((res) => {
       if (res?.ok && res.data?.order) {
-        setOrders(prev => prev.map(o => o.id === orderId ? res.data.order : o));
+        const mergedOrder = {
+          ...res.data.order,
+          userId: res.data.order.userId || userId,
+          customerEmail: res.data.order.customerEmail || customerEmail,
+          customerName: res.data.order.customerName || customerName || placedBy,
+          reservationId: res.data.order.reservationId || reservationId,
+        };
+        setOrders(prev => prev.map(o => o.id === orderId ? mergedOrder : o));
         broadcastRealtimeSync('orders');
       }
     });
@@ -906,7 +914,14 @@ export const AppProvider = ({ children }) => {
       { 'X-Portal-Role': 'Customer' }
     ).then((res) => {
       if (res?.ok && res.data?.order) {
-        setOrders(prev => prev.map(o => o.id === orderId ? res.data.order : o));
+        const mergedOrder = {
+          ...res.data.order,
+          userId: res.data.order.userId || userId,
+          customerEmail: res.data.order.customerEmail || customerEmail,
+          customerName: res.data.order.customerName || customerName || placedBy,
+          reservationId: res.data.order.reservationId || reservationId,
+        };
+        setOrders(prev => prev.map(o => o.id === orderId ? mergedOrder : o));
         broadcastRealtimeSync('orders');
       }
     });
