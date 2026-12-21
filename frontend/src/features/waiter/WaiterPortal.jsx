@@ -2614,7 +2614,7 @@ export const WaiterPortal = () => {
       </aside>
 
       {/* MAIN CONTENT AREA */}
-      <div className="flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen overflow-x-hidden">
+      <div className="flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen overflow-x-clip">
         
         {/* TOP HEADER: CRISP LUXURY WHITE NAVBAR (MATCHING REFERENCE UI + HANKEN GROTESK) */}
         <header className="bg-white border-b border-[#FAE0E1] px-3.5 sm:px-8 py-2.5 sm:py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-2 sticky top-0 z-30 shadow-2xs w-full min-w-0 font-['Hanken_Grotesk'] font-hanken">
