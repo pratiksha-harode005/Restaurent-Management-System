@@ -369,7 +369,7 @@ export const LoginPage = ({ initialSignUp = false }) => {
   };
 
   return (
-    <div className="relative min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto flex flex-col sm:flex-row items-center justify-start sm:justify-center px-3.5 py-3 sm:p-6 bg-[#FAF7F2] font-hanken">
+    <div className="relative min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto flex flex-col items-center justify-start px-3.5 py-3 sm:py-4 sm:px-6 bg-[#FAF7F2] font-hanken">
       
       {/* Background Image (Fixed & locked inside viewport) */}
       <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none select-none">
@@ -423,19 +423,19 @@ export const LoginPage = ({ initialSignUp = false }) => {
       </div>
 
       {/* Main Authentication Card */}
-      <div className="relative z-10 max-w-[430px] w-full bg-[#FFFDFB] rounded-[22px] sm:rounded-[30px] shadow-[0_20px_50px_rgba(0,0,0,0.18)] border border-[#EFE5DC] px-4 py-4 sm:px-8 sm:py-7 my-auto">
+      <div className="relative z-10 max-w-[430px] w-full bg-[#FFFDFB] rounded-[22px] sm:rounded-[28px] shadow-[0_20px_50px_rgba(0,0,0,0.18)] border border-[#EFE5DC] px-4 py-4 sm:px-7 sm:py-5 my-auto">
         
         {/* Top Circular Maroon Logo with White Crossed Utensils */}
         <div className="text-center">
-          <div className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-[#671628] text-white flex items-center justify-center mx-auto shadow-md shadow-[#671628]/25 shrink-0">
-            <UtensilsCrossed className="w-4 h-4 sm:w-6 sm:h-6 text-white" />
+          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#671628] text-white flex items-center justify-center mx-auto shadow-md shadow-[#671628]/25 shrink-0">
+            <UtensilsCrossed className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
           </div>
 
-          <h2 className="font-serif text-base sm:text-[22px] font-semibold text-[#671628] tracking-wide mt-1.5 sm:mt-2.5">
+          <h2 className="font-serif text-base sm:text-[20px] font-semibold text-[#671628] tracking-wide mt-1.5 sm:mt-2">
             Aura Dining
           </h2>
 
-          <h1 className="font-serif text-[24px] sm:text-[32px] font-bold text-[#1F1A1B] leading-tight mt-0.5">
+          <h1 className="font-serif text-[24px] sm:text-[28px] font-bold text-[#1F1A1B] leading-tight mt-0.5">
             {isSignUp ? 'Create Account' : 'Login'}
           </h1>
 
@@ -446,7 +446,7 @@ export const LoginPage = ({ initialSignUp = false }) => {
           </p>
 
           {/* Decorative Divider: Line with center maroon dot (Matching Reference Image) */}
-          <div className="flex items-center justify-center my-2 sm:my-3 w-36 mx-auto">
+          <div className="flex items-center justify-center my-2 sm:my-2.5 w-36 mx-auto">
             <div className="h-px bg-[#EADBCC] flex-1" />
             <div className="w-1.5 h-1.5 rounded-full bg-[#671628] mx-2 shrink-0" />
             <div className="h-px bg-[#EADBCC] flex-1" />
