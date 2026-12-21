@@ -448,6 +448,14 @@ export const MenuPage = () => {
     return bookings.filter((b) => {
       const status = (b.status || '').toLowerCase();
       if (status === 'cancelled' || status === 'completed') return false;
+      const bDateRaw = b.normalizedDate || b.date;
+      if (bDateRaw && status !== 'checked-in' && status !== 'seated') {
+        const bd = new Date(bDateRaw);
+        if (!Number.isNaN(bd.getTime())) {
+          const bdk = `${bd.getFullYear()}-${String(bd.getMonth() + 1).padStart(2, '0')}-${String(bd.getDate()).padStart(2, '0')}`;
+          if (bdk < todayDateKey) return false;
+        }
+      }
       if (isQrBookingDeactivated(b.id)) return false;
       if (String(b.notes || '').toLowerCase().includes('dining order payment completed')) return false;
       const bTable = normalizeTableCode(b.table || b.tableNo);
@@ -484,7 +492,12 @@ export const MenuPage = () => {
         (currentUser.email && b.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
         (currentUser.name && b.customerName?.toLowerCase() === currentUser.name.toLowerCase())
       );
-    }).sort((a, b) => (Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0));
+    }).sort((a, b) => {
+      const aConf = ['confirmed', 'checked-in', 'seated'].includes(String(a.status || '').toLowerCase()) ? 1 : 0;
+      const bConf = ['confirmed', 'checked-in', 'seated'].includes(String(b.status || '').toLowerCase()) ? 1 : 0;
+      if (aConf !== bConf) return bConf - aConf;
+      return (Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0);
+    });
   }, [isAuthenticated, currentUser, bookings, orders, payments, qrSyncTick]);
 
   const primaryBooking = userActiveBookings[0] || null;
