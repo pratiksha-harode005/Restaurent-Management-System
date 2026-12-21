@@ -1924,19 +1924,33 @@ export const WaiterPortal = () => {
   }, [waiterAssignmentTick, bookings, tables, profileData.name]);
 
   const assigned9TablesData = useMemo(() => {
+    const dNow = new Date();
+    const todayKey = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
     return rawAssigned9TablesData.map((table) => {
       const overrideStatus = tableStatusOverrides[table.tableNo];
       if (overrideStatus) {
-        return { ...table, status: overrideStatus, stage: overrideStatus };
+        return {
+          ...table,
+          status: overrideStatus,
+          stage: overrideStatus,
+          seats: overrideStatus === 'Available' ? `${table.capacity || 4} Seats` : table.seats
+        };
       }
       const normTable = normalizeTableNumber(table.tableNo);
       const activeOrder = (orders || []).find((o) => {
         const oTable = normalizeTableNumber(o.tableNumber || o.table);
         const st = String(o.status || '').toLowerCase();
-        return (
-          oTable === normTable &&
-          ['placed', 'pending', 'preparing', 'on hold', 'ready', 'served'].includes(st)
-        );
+        if (oTable !== normTable) return false;
+        if (!['placed', 'pending', 'preparing', 'on hold', 'delayed', 'ready', 'served'].includes(st)) return false;
+        const rawDate = o.updatedAt || o.createdAt;
+        if (rawDate) {
+          const od = new Date(rawDate);
+          if (!Number.isNaN(od.getTime())) {
+            const ok = `${od.getFullYear()}-${String(od.getMonth() + 1).padStart(2, '0')}-${String(od.getDate()).padStart(2, '0')}`;
+            if (ok < todayKey) return false;
+          }
+        }
+        return true;
       });
       if (activeOrder) {
         const orderCustomerName =

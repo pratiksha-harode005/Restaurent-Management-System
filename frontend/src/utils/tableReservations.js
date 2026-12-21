@@ -38,12 +38,27 @@ export const writeTableStatusOverride = (tableNo, status) => {
   return next;
 };
 
+const toLocalDateKey = (dateInput) => {
+  if (!dateInput) return '';
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
 export const getActiveReservationForTable = (bookings = [], tableId) => {
   const tableNumber = normalizeTableNumber(tableId);
+  const todayKey = toLocalDateKey(new Date());
   const matches = (Array.isArray(bookings) ? bookings : []).filter((booking) => {
     const status = String(booking.status || '').toLowerCase();
-    return !['cancelled', 'completed'].includes(status) &&
-      normalizeTableNumber(booking.tableNo || booking.table) === tableNumber;
+    if (['cancelled', 'completed'].includes(status)) return false;
+    if (normalizeTableNumber(booking.tableNo || booking.table) !== tableNumber) return false;
+    if (status === 'checked-in' || status === 'seated') return true;
+    const bDateKey = toLocalDateKey(booking.normalizedDate || booking.date);
+    if (bDateKey && todayKey && bDateKey < todayKey) return false;
+    return true;
   });
   if (!matches.length) return null;
   return matches.sort((a, b) => {
@@ -97,9 +112,8 @@ export const buildReservationMonitoringRows = (bookings = [], statusOverrides = 
     );
     const derivedStatus = booking
       ? (
-          bookingStatus === 'confirmed' ||
           bookingStatus === 'checked-in' ||
-          bookingStatus === 'rescheduled' ||
+          bookingStatus === 'seated' ||
           isStaffCreated ||
           isBookingTimeReached(booking?.date, booking?.time)
             ? 'Occupied'
