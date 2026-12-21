@@ -15,12 +15,12 @@ export const Footer = () => {
     <footer className="w-full bg-[#FAF7F2] text-[#2B1B1F] pt-8 sm:pt-10 md:pt-12 overflow-hidden font-hanken">
       {/* 4-Column Main Grid matching Reference Image 1 */}
       <div className="w-full px-5 sm:px-8 md:px-12 lg:px-16 xl:px-20 max-w-[1720px] mx-auto">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 lg:gap-8 xl:gap-12">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 lg:gap-8 xl:gap-10">
           
           {/* ========================================================
               COLUMN 1: Brand Column (Logo, Description, Social Icons)
              ======================================================== */}
-          <div className="lg:col-span-4 space-y-5">
+          <div className="space-y-5">
             {/* Lunar Brand Logo */}
             <Link to="/" className="inline-flex items-center gap-2 group" aria-label="Lunar Home">
               <Leaf
@@ -92,7 +92,7 @@ export const Footer = () => {
           {/* ========================================================
               COLUMN 2: Quick Links Column matching Image 1
              ======================================================== */}
-          <div className="lg:col-span-2 space-y-3">
+          <div className="space-y-3">
             <div className="flex items-center gap-2">
               <Link2 className="w-5 h-5 text-[#2B1B1F]" />
               <h4 className="font-hanken font-bold text-lg text-[#2B1B1F]">
@@ -118,7 +118,7 @@ export const Footer = () => {
           {/* ========================================================
               COLUMN 3: Open Hours Column matching Image 1
              ======================================================== */}
-          <div className="lg:col-span-3 space-y-3.5">
+          <div className="space-y-3.5">
             <div className="flex items-center gap-2">
               <Clock className="w-5 h-5 text-[#2B1B1F]" />
               <h4 className="font-hanken font-bold text-lg text-[#2B1B1F]">
@@ -162,7 +162,7 @@ export const Footer = () => {
           {/* ========================================================
               COLUMN 4: Get in Touch Column matching Image 1
              ======================================================== */}
-          <div className="lg:col-span-3 space-y-3.5">
+          <div className="space-y-3.5">
             <div className="flex items-center gap-2">
               <MapPin className="w-5 h-5 text-[#2B1B1F]" />
               <h4 className="font-hanken font-bold text-lg text-[#2B1B1F]">
