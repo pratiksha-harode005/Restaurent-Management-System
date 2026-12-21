@@ -197,6 +197,7 @@ export const AppProvider = ({ children }) => {
   const [orders, setOrders] = useState(() => getStoredItem('aura_orders', INITIAL_ORDERS));
   const [payments, setPayments] = useState(() => getStoredItem('aura_payments', []));
   const pendingOrderCreatesRef = React.useRef(new Map());
+  const pendingOrderUpdatesRef = React.useRef(new Map());
 
   const refreshOrders = async () => {
     const res = await apiClient.get('/orders/');
@@ -212,7 +213,15 @@ export const AppProvider = ({ children }) => {
           pendingExtras.push(entry.order);
         }
       });
-      const mergedList = pendingExtras.length > 0 ? [...pendingExtras, ...serverList] : serverList;
+      const mergedServerList = serverList.map((srv) => {
+        const patchEntry = pendingOrderUpdatesRef.current.get(String(srv?.id || ''));
+        if (!patchEntry || patchEntry.expiresAt < nowMs) {
+          if (patchEntry) pendingOrderUpdatesRef.current.delete(String(srv?.id || ''));
+          return srv;
+        }
+        return { ...srv, ...patchEntry.patch };
+      });
+      const mergedList = pendingExtras.length > 0 ? [...pendingExtras, ...mergedServerList] : mergedServerList;
       setOrders((prev) => {
         try {
           if (JSON.stringify(prev) === JSON.stringify(mergedList)) return prev;
@@ -741,10 +750,19 @@ export const AppProvider = ({ children }) => {
     const rejectReason = knownRoles.includes(actorRoleOrReason) ? "" : actorRoleOrReason;
 
     const apiStatus = newStatus === 'Accepted' ? 'Preparing' : newStatus === 'Pending' ? 'Placed' : newStatus;
+    const nextStatusValue = apiStatus === 'Placed' ? 'Placed' : newStatus;
+    const statusPatch = {
+      status: nextStatusValue,
+      ...(apiStatus === 'Completed' && actorRole !== 'Customer' ? { paymentStatus: 'Paid' } : {}),
+      ...(rejectReason ? { rejectReason } : {})
+    };
+    pendingOrderUpdatesRef.current.set(String(orderId), {
+      patch: statusPatch,
+      expiresAt: Date.now() + 15000
+    });
     setOrders(prev => prev.map(ord => ord.id === orderId ? {
       ...ord,
-      status: apiStatus === 'Placed' ? 'Placed' : newStatus,
-      paymentStatus: (apiStatus === 'Completed' && actorRole !== 'Customer') ? 'Paid' : ord.paymentStatus,
+      ...statusPatch,
       rejectReason: rejectReason || ord.rejectReason
     } : ord));
 
@@ -755,9 +773,11 @@ export const AppProvider = ({ children }) => {
         { 'X-Portal-Role': actorRole }
       );
       if (res?.ok && res.data?.order) {
+        pendingOrderUpdatesRef.current.delete(String(orderId));
         setOrders(prev => prev.map(ord => ord.id === orderId ? res.data.order : ord));
         if (apiStatus === 'Ready') {
           addNotification("Order Ready!", `Dishes for Order #${orderId} are ready at the pass!`);
+          broadcastRealtimeSync('orders');
         } else if (apiStatus === 'Completed') {
           const completedTable = res.data.order.tableNumber || orders.find((o) => o.id === orderId)?.tableNumber;
           if (completedTable) {
@@ -921,6 +941,11 @@ export const AppProvider = ({ children }) => {
       return prev.map(ord => ord.id === orderId ? { ...ord, items: formattedItems, totalAmount } : ord);
     });
 
+    pendingOrderUpdatesRef.current.set(String(orderId), {
+      patch: { items: formattedItems, totalAmount },
+      expiresAt: Date.now() + 15000
+    });
+
     apiClient.patch(
       `/orders/${orderId}/`,
       {
@@ -931,14 +956,18 @@ export const AppProvider = ({ children }) => {
       { 'X-Portal-Role': 'Customer' }
     ).then((res) => {
       if (res?.ok && res.data?.order) {
-        const mergedOrder = {
-          ...res.data.order,
-          userId: res.data.order.userId || userId,
-          customerEmail: res.data.order.customerEmail || customerEmail,
-          customerName: res.data.order.customerName || customerName || placedBy,
-          reservationId: res.data.order.reservationId || reservationId,
-        };
-        setOrders(prev => prev.map(o => o.id === orderId ? mergedOrder : o));
+        pendingOrderUpdatesRef.current.delete(String(orderId));
+        setOrders(prev => prev.map(o => {
+          if (o.id !== orderId) return o;
+          return {
+            ...res.data.order,
+            userId: res.data.order.userId || o.userId,
+            customerEmail: res.data.order.customerEmail || o.customerEmail,
+            customerName: res.data.order.customerName || o.customerName,
+            reservationId: res.data.order.reservationId || o.reservationId,
+            placedBy: res.data.order.placedBy || o.placedBy,
+          };
+        }));
         broadcastRealtimeSync('orders');
       }
     });

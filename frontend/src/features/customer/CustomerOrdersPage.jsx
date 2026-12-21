@@ -1423,7 +1423,8 @@ export const CustomerOrdersPage = () => {
         if (!o) return false;
         const st = String(o.status || '').toLowerCase();
         const pSt = String(o.paymentStatus || '').toLowerCase();
-        if (st === 'cancelled' || st === 'rejected' || st === 'completed' || pSt === 'paid') return false;
+        // Only merge into an order that is still in 'Placed' state; if Kitchen already started/finished it, create a fresh order for new dishes
+        if (st !== 'placed' || pSt === 'paid') return false;
         const orderDateKey = toLocalDateKey(o.createdAt || o.updatedAt);
         if (orderDateKey && todayDateKey && orderDateKey < todayDateKey) return false;
         const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
