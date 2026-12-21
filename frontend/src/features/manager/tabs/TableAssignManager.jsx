@@ -377,7 +377,7 @@ const TableAssignManager = () => {
       ? { ...nextSchedule.patterns }
       : { ...nextSchedule.weeks, [weekKey]: { ...(nextSchedule.weeks?.[weekKey] || {}) } };
     const prevWeekStart = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 7);
-    const prevWeekKey = toWeekKey(prevWeekStart);
+    const prevWeekKey = formatDateKey(prevWeekStart);
     const prevWeekData = nextSchedule.weeks?.[prevWeekKey] || {};
     const hasPrevWeekAssignments = Object.values(prevWeekData).some((days) =>
       Object.values(days || {}).some((slot) => Boolean(slot?.waiter))
@@ -394,9 +394,10 @@ const TableAssignManager = () => {
           const prevSlot = prevWeekData?.[tableNumber]?.[day];
           if (prevSlot?.waiter) {
             tableSchedule[day] = { waiter: prevSlot.waiter, shift: prevSlot.shift || selectedShift };
+            if (loads[prevSlot.waiter] !== undefined) loads[prevSlot.waiter] += 1;
             assignedCount += 1;
+            return;
           }
-          return;
         }
         const waiter = [...waiterOptions].sort((a, b) => loads[a] - loads[b] || a.localeCompare(b))[0];
         if (!waiter) return;
