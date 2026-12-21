@@ -451,15 +451,16 @@ export const MenuPage = () => {
       if (isQrBookingDeactivated(b.id)) return false;
       if (String(b.notes || '').toLowerCase().includes('dining order payment completed')) return false;
       const bTable = normalizeTableCode(b.table || b.tableNo);
-      const bIsPaid = String(b.paymentStatus || '').toLowerCase() === 'paid' || paidBookingIds.has(String(b.id));
+      const bCreatedMs = Date.parse(b.createdAt || 0) || 0;
       const linkedOrders = allOrders
         .filter((o) => {
+          if (o.reservationId || o.bookingId) {
+            return o.reservationId === b.id || o.bookingId === b.id;
+          }
           const oTable = normalizeTableCode(o.tableNumber || o.table);
-          return (
-            (o.reservationId && o.reservationId === b.id) ||
-            (o.bookingId && o.bookingId === b.id) ||
-            (bTable && oTable && oTable === bTable)
-          );
+          if (!bTable || !oTable || oTable !== bTable) return false;
+          const oCreatedMs = Date.parse(o.createdAt || o.updatedAt || 0) || 0;
+          return bCreatedMs > 0 ? oCreatedMs >= bCreatedMs - 60000 : isOrderFromToday(o);
         })
         .sort((a, x) => Date.parse(x.updatedAt || x.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0));
       const hasOpenOrder = linkedOrders.some((o) => {
@@ -472,12 +473,9 @@ export const MenuPage = () => {
         latestLinkedOrder && String(latestLinkedOrder.status || '').toLowerCase() === 'completed';
       const hasCompletedPaidOrder = linkedOrders.some((o) => {
         const st = String(o.status || '').toLowerCase();
-        const oTable = normalizeTableCode(o.tableNumber || o.table);
         const isPaid =
           String(o.paymentStatus || '').toLowerCase() === 'paid' ||
-          (o.id && paidOrderIds.has(String(o.id))) ||
-          bIsPaid ||
-          (oTable && paidTables.has(oTable));
+          (o.id && paidOrderIds.has(String(o.id)));
         return st === 'completed' && isPaid;
       });
       if ((hasCompletedPaidOrder || latestIsCompleted) && !hasOpenOrder) return false;
